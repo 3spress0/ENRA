@@ -58,7 +58,7 @@ ip -n "$guest" address add 10.45.0.10/24 dev c-guest
 
 for pair in "$router:r-pc" "$router:r-pi" "$router:r-wifi" "$router:r-guest" \
             "$pc:c-pc" "$pi:c-pi" "$wifi:c-wifi" "$guest:c-guest"; do
-    namespace="${pair${:*}"
+    namespace="${pair%%:*}"
     iface="${pair#*:}"
     ip -n "$namespace" link set "$iface" up
 done
