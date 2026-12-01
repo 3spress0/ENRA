@@ -3143,7 +3143,7 @@ case "$ACTION" in
     devices) devices ;;
     doctor) validate ;;
     dhcp) setup_dhcp "${@:2}" ;;
-    help|-h|--help) usage ;;
+
     preflight) preflight ;;
     reconcile) reconcile ;;
     monitor-links) monitor_links ;;
