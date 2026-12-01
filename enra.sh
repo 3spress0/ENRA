@@ -2711,7 +2711,7 @@ setup_interface() (
     fi
     for ((index = 0; index < ${#SEGMENT_IFACES[@]}; index++)); do
         if [[ "$iface" == "${SEGMENT_IFACES[$index]}" ]]; then
-            printf '%s is already configured as %s (%s).\\n' "$iface" "${SEGMENT_NAMES[$index]}" "${SEGMENT_NETWORKS[$index]}"
+            printf '%s is already configured as %s (%s).\n' "$iface" "${SEGMENT_NAMES[$index]}" "${SEGMENT_NETWORKS[$index]}"
             return 0
         fi
     done
@@ -2722,8 +2722,8 @@ setup_interface() (
     for ((index = 0; index < ${#SEGMENT_IFACES[@]}; index++)); do
         if [[ "$iface" == "${SEGMENT_IFACES[$index]}" ]]; then
             success "Added $iface as ${SEGMENT_NAMES[$index]}."
-            printf 'Gateway: %s/%s\\nSubnet: %s\\nDHCP: %s-%s\\n' \\
-                "${SEGMENT_GATEWAYS[$index]}" "${SEGMENT_PREFIXES[$index]}" \\
+            printf 'Gateway: %s/%s\nSubnet: %s\nDHCP: %s-%s\n' \
+                "${SEGMENT_GATEWAYS[$index]}" "${SEGMENT_PREFIXES[$index]}" \
                 "${SEGMENT_NETWORKS[$index]}" "${SEGMENT_DHCP_STARTS[$index]}" "${SEGMENT_DHCP_ENDS[$index]}"
             return 0
         fi
@@ -2743,13 +2743,13 @@ setup_segment() {
             [[ "$NETWORK_MODE" == "routed" ]] || die "Routed segments are only available in Routed mode."
             local i
             for ((i = 0; i < ${#SEGMENT_IFACES[@]}; i++)); do
-                printf '%-16s %-12s %-18s %s\\n' \\
-                    "${SEGMENT_IFACES[$i]}" "${SEGMENT_NAMES[$i]}" \\
+                printf '%-16s %-12s %-18s %s\n' \
+                    "${SEGMENT_IFACES[$i]}" "${SEGMENT_NAMES[$i]}" \
                     "${SEGMENT_GATEWAYS[$i]}" "${SEGMENT_NETWORKS[$i]}"
             done
             ;;
         *)
-            printf 'Usage: sudo enra setup segment <add|remove|list> [interface]\\n'
+            printf 'Usage: sudo enra setup segment <add|remove|list> [interface]\n'
             return 2
             ;;
     esac
@@ -2789,14 +2789,14 @@ setup_firewall() {
 
     case "$action" in
         status)
-            printf 'Global inter-segment access: %s\\n' "$ALLOW_INTER_SEGMENT_TRAFFIC"
+            printf 'Global inter-segment access: %s\n' "$ALLOW_INTER_SEGMENT_TRAFFIC"
             if [[ "$ALLOW_INTER_SEGMENT_TRAFFIC" == "true" ]]; then
-                printf 'All routed segments can communicate with one another.\\n'
+                printf 'All routed segments can communicate with one another.\n'
             elif (( ${#SEGMENT_ALLOW_PAIRS[@]} == 0 )); then
-                printf 'No inter-segment communication is allowed.\\n'
+                printf 'No inter-segment communication is allowed.\n'
             else
-                printf 'Allowed bidirectional segment pairs:\\n'
-                for pair in "${SEGMENT_ALLOW_PAIRS[@]}"; do printf '  %s\\n' "$pair"; done
+                printf 'Allowed bidirectional segment pairs:\n'
+                for pair in "${SEGMENT_ALLOW_PAIRS[@]}"; do printf '  %s\n' "$pair"; done
             fi
             ;;
         allow|deny)
@@ -2850,11 +2850,11 @@ setup_firewall() {
             success "All routed segments are isolated from one another."
             ;;
         *)
-            printf 'Usage:\\n'
-            printf '  sudo enra setup firewall status\\n'
-            printf '  sudo enra setup firewall allow <interface-a> <interface-b>\\n'
-            printf '  sudo enra setup firewall deny <interface-a> <interface-b>\\n'
-            printf '  sudo enra setup firewall restrict|allow-all|isolate\\n'
+            printf 'Usage:\n'
+            printf '  sudo enra setup firewall status\n'
+            printf '  sudo enra setup firewall allow <interface-a> <interface-b>\n'
+            printf '  sudo enra setup firewall deny <interface-a> <interface-b>\n'
+            printf '  sudo enra setup firewall restrict|allow-all|isolate\n'
             return 2
             ;;
     esac
@@ -2918,8 +2918,8 @@ setup() {
             if [[ "$#" -eq 0 ]] && ip link show dev "$action" >/dev/null 2>&1; then
                 setup_interface "$action"
             else
-                printf 'Unknown setup target: %s\\n' "$action" >&2
-                printf 'Use: sudo enra setup [full|hostname|interface|segment|firewall|wifi|dns]\\n' >&2
+                printf 'Unknown setup target: %s\n' "$action" >&2
+                printf 'Use: sudo enra setup [full|hostname|interface|segment|firewall|wifi|dns]\n' >&2
                 return 2
             fi
             ;;
@@ -2984,7 +2984,7 @@ EOF
 SELF_PATH="$(readlink -f "$0")"
 ACTION="${1:-help}"
 case "$ACTION" in
-    setup) setup ;;
+    setup) setup "${@:2}" ;;
     status) status ;;
     preflight) preflight ;;
     reconcile) reconcile ;;
