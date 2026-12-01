@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-readonly ENRA_VERSION="0.9.2"
+readonly ENRA_VERSION="0.10.0"
 readonly CONFIG_DIR="/etc/enra"
 readonly CONFIG_FILE="$CONFIG_DIR/enra.conf"
 readonly HOSTAPD_FILE="$CONFIG_DIR/hostapd.conf"
@@ -77,6 +77,9 @@ load_config() {
     esac
     if [[ -z "${SEGMENT_ALLOW_PAIRS+x}" ]]; then
         SEGMENT_ALLOW_PAIRS=()
+    fi
+    if [[ -z "${DHCP_RESERVATIONS+x}" ]]; then
+        DHCP_RESERVATIONS=()
     fi
 
     # Migrate existing single-Wi-Fi routed configurations in memory.
@@ -1032,6 +1035,7 @@ save_main_config() {
             "${AUTO_UP_INTERFACES:-true}" "${AUTO_UP_EXCLUDE:-}" "${AUTO_ADD_INTERFACES:-true}"
         printf 'ALLOW_INTER_SEGMENT_TRAFFIC=%q\n' "${ALLOW_INTER_SEGMENT_TRAFFIC:-false}"
         write_config_array SEGMENT_ALLOW_PAIRS "${SEGMENT_ALLOW_PAIRS[@]}"
+        write_config_array DHCP_RESERVATIONS "${DHCP_RESERVATIONS[@]}"
         if [[ "$NETWORK_MODE" == "bridge" ]]; then
             write_config_array BRIDGE_ADDRESSES "${BRIDGE_ADDRESSES[@]}"
         elif [[ "$NETWORK_MODE" == "routed" ]]; then
@@ -1101,6 +1105,19 @@ write_dnsmasq_config() {
             printf 'dhcp-range=set:%s,%s,%s,%s,12h\n' "$tag" "${SEGMENT_DHCP_STARTS[$i]}" "${SEGMENT_DHCP_ENDS[$i]}" "$netmask"
             printf 'dhcp-option=tag:%s,option:router,%s\n' "$tag" "${SEGMENT_GATEWAYS[$i]}"
             printf 'dhcp-option=tag:%s,option:dns-server,%s\n' "$tag" "${SEGMENT_GATEWAYS[$i]}"
+        done
+        local reservation reservation_iface reservation_mac reservation_ip reservation_hostname reservation_index
+        for reservation in "${DHCP_RESERVATIONS[@]}"; do
+            IFS='|' read -r reservation_iface reservation_mac reservation_ip reservation_hostname <<< "$reservation"
+            for ((reservation_index = 0; reservation_index < ${#SEGMENT_IFACES[@]}; reservation_index++)); do
+                [[ "$reservation_iface" == "${SEGMENT_IFACES[$reservation_index]}" ]] || continue
+                if [[ -n "$reservation_hostname" && "$reservation_hostname" != "-" ]]; then
+                    printf 'dhcp-host=%s,%s,%s,infinite\n' "$reservation_mac" "$reservation_ip" "$reservation_hostname"
+                else
+                    printf 'dhcp-host=%s,%s,infinite\n' "$reservation_mac" "$reservation_ip"
+                fi
+                break
+            done
         done
     } > "$DNSMASQ_FILE"
     chmod 600 "$DNSMASQ_FILE"
@@ -2096,6 +2113,50 @@ driver_load() {
 }
 
 service_report() {
+
+devices() {
+    [[ -f "$CONFIG_FILE" ]] || die "ENRA is not configured. Run: sudo enra setup"
+    load_config
+    [[ "$NETWORK_MODE" == "routed" ]] || die "Device inventory is currently available in Routed mode."
+    local now iface line ip_addr mac state expiry lease_mac lease_ip lease_host lease_client
+    local -A device_macs=() device_hosts=() device_states=() device_ifaces=() device_expiry=()
+    now="$(date +%s)"
+    if [[ -r "$DNSMASQ_LEASE_FILE" ]]; then
+        while read -r expiry lease_mac lease_ip lease_host lease_client; do
+            [[ -n "${lease_ip:-}" ]] || continue
+            [[ "$expiry" == "0" || "$expiry" -gt "$now" ]] || continue
+            device_macs["$lease_ip"]="$lease_mac"
+            device_hosts["$lease_ip"]="${lease_host:-(unknown)}"
+            device_expiry["$lease_ip"]="$expiry"
+        done < "$DNSMASQ_LEASE_FILE"
+    fi
+    for iface in "${SEGMENT_IFACES[@]}"; do
+        while read -r ip_addr _ _ mac state _; do
+            [[ -n "${ip_addr:-}" && "${mac:-}" == *:* ]] || continue
+            device_macs["$ip_addr"]="$mac"
+            device_states["$ip_addr"]="${state:-UNKNOWN}"
+            device_ifaces["$ip_addr"]="$iface"
+        done < <(ip neigh show dev "$iface" 2>/dev/null || true)
+    done
+    printf '%-16s %-18s %-22s %-14s %-16s\n' "IP ADDRESS" "MAC ADDRESS" "HOSTNAME" "SEGMENT" "NEIGHBOUR STATE"
+    printf '%-16s %-18s %-22s %-14s %-16s\n' "----------------" "------------------" "----------------------" "--------------" "----------------"
+    local -a addresses=()
+    for ip_addr in "${!device_macs[@]}"; do addresses+=("$ip_addr"); done
+    if (( ${#addresses[@]} == 0 )); then
+        log "No DHCP leases or neighbour entries found yet."
+        return 0
+    fi
+    while IFS= read -r ip_addr; do
+        [[ -n "$ip_addr" ]] || continue
+        printf '%-16s %-18s %-22.22s %-14s %-16s\n' \
+            "$ip_addr" "${device_macs[$ip_addr]:-unknown}" "${device_hosts[$ip_addr]:-(unknown)}" \
+            "${device_ifaces[$ip_addr]:-unknown}" "${device_states[$ip_addr]:-LEASED}"
+    done < <(printf '%s\n' "${addresses[@]}" | sort -V)
+    printf '\n'
+    log "Lease data is not proof that a device is currently online. Neighbour state is shown when available."
+}
+
+
     local label="$1" unit="$2" active enabled
     active="$(systemctl is-active "$unit" 2>/dev/null || true)"
     enabled="$(systemctl is-enabled "$unit" 2>/dev/null || true)"
@@ -2865,6 +2926,94 @@ setup_firewall() {
 }
 
 setup_wifi() {
+setup_dhcp() {
+    require_root setup-dhcp
+    require_systemd
+    load_config
+    [[ "$NETWORK_MODE" == "routed" ]] || die "DHCP reservations require Routed mode."
+    local action="${1:-list}" iface="${2:-}" mac="${3:-}" address="${4:-}" hostname="${5:--}"
+    local reservation old_iface old_mac old_ip old_hostname found=no
+    local -a updated=()
+    case "$action" in
+        list)
+            printf '%-14s %-18s %-16s %s\n' "SEGMENT" "MAC ADDRESS" "IP ADDRESS" "HOSTNAME"
+            for reservation in "${DHCP_RESERVATIONS[@]}"; do
+                IFS='|' read -r old_iface old_mac old_ip old_hostname <<< "$reservation"
+                printf '%-14s %-18s %-16s %s\n' "$old_iface" "$old_mac" "$old_ip" "${old_hostname:--}"
+            done
+            (( ${#DHCP_RESERVATIONS[@]} > 0 )) || log "No DHCP reservations configured."
+            ;;
+        reserve)
+            [[ "$#" -ge 4 && "$#" -le 5 ]] || die "Usage: sudo enra setup dhcp reserve <segment-interface> <MAC> <IPv4> [hostname]"
+            found=no
+            local segment_index=-1 i
+            for ((i = 0; i < ${#SEGMENT_IFACES[@]}; i++)); do
+                if [[ "$iface" == "${SEGMENT_IFACES[$i]}" ]]; then found=yes; segment_index="$i"; fi
+            done
+            [[ "$found" == "yes" ]] || die "$iface is not a configured ENRA segment. Run: sudo enra setup segment list"
+            mac="${mac,,}"
+            [[ "$mac" =~ ^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$ ]] || die "Invalid MAC address: $mac"
+            python3 -c 'import ipaddress,sys; ipaddress.IPv4Address(sys.argv[1])' "$address" >/dev/null 2>&1 ||
+                die "Invalid IPv4 address: $address"
+            python3 -c 'import ipaddress,sys; n=ipaddress.ip_network(sys.argv[1], strict=False); a=ipaddress.ip_address(sys.argv[2]); sys.exit(0 if a in n and a != n.network_address and a != n.broadcast_address else 1)' "${SEGMENT_NETWORKS[$segment_index]}" "$address" ||
+                die "$address is not a usable address inside ${SEGMENT_NETWORKS[$segment_index]}."
+            [[ "$address" != "${SEGMENT_GATEWAYS[$segment_index]}" ]] || die "$address is the segment gateway and cannot be reserved."
+            [[ "$hostname" == "-" || "$hostname" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,61}[A-Za-z0-9])?$ ]] ||
+                die "Invalid hostname. Use letters, numbers, dots and hyphens."
+            for reservation in "${DHCP_RESERVATIONS[@]}"; do
+                IFS='|' read -r old_iface old_mac old_ip old_hostname <<< "$reservation"
+                [[ "$old_mac" != "$mac" ]] || die "$mac already has a DHCP reservation ($old_ip on $old_iface). Remove it first."
+                [[ "$old_ip" != "$address" ]] || die "$address is already reserved for $old_mac."
+            done
+            local config_backup dns_backup
+            config_backup="$(mktemp "$CONFIG_DIR/.enra-dhcp.backup.XXXXXX")"
+            dns_backup="$(mktemp "$CONFIG_DIR/.dnsmasq.backup.XXXXXX")"
+            cp -a "$CONFIG_FILE" "$config_backup"
+            cp -a "$DNSMASQ_FILE" "$dns_backup"
+            DHCP_RESERVATIONS+=("$iface|$mac|$address|$hostname")
+            if ! save_main_config || ! write_dnsmasq_config || ! dnsmasq --test --conf-file="$DNSMASQ_FILE" >/dev/null 2>&1 || ! systemctl restart enra-dnsmasq.service; then
+                cp -a "$config_backup" "$CONFIG_FILE"
+                cp -a "$dns_backup" "$DNSMASQ_FILE"
+                systemctl restart enra-dnsmasq.service >/dev/null 2>&1 || true
+                rm -f "$config_backup" "$dns_backup"
+                die "DHCP reservation failed. Previous configuration was restored."
+            fi
+            rm -f "$config_backup" "$dns_backup"
+            success "Reserved $address for $mac on $iface."
+            ;;
+        remove)
+            [[ "$#" -eq 2 ]] || die "Usage: sudo enra setup dhcp remove <MAC>"
+            mac="${iface,,}"
+            [[ "$mac" =~ ^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$ ]] || die "Invalid MAC address: $mac"
+            for reservation in "${DHCP_RESERVATIONS[@]}"; do
+                IFS='|' read -r old_iface old_mac old_ip old_hostname <<< "$reservation"
+                if [[ "$old_mac" == "$mac" ]]; then found=yes; else updated+=("$reservation"); fi
+            done
+            [[ "$found" == "yes" ]] || die "No DHCP reservation found for $mac."
+            local config_backup dns_backup
+            config_backup="$(mktemp "$CONFIG_DIR/.enra-dhcp.backup.XXXXXX")"
+            dns_backup="$(mktemp "$CONFIG_DIR/.dnsmasq.backup.XXXXXX")"
+            cp -a "$CONFIG_FILE" "$config_backup"
+            cp -a "$DNSMASQ_FILE" "$dns_backup"
+            DHCP_RESERVATIONS=("${updated[@]}")
+            if ! save_main_config || ! write_dnsmasq_config || ! dnsmasq --test --conf-file="$DNSMASQ_FILE" >/dev/null 2>&1 || ! systemctl restart enra-dnsmasq.service; then
+                cp -a "$config_backup" "$CONFIG_FILE"
+                cp -a "$dns_backup" "$DNSMASQ_FILE"
+                systemctl restart enra-dnsmasq.service >/dev/null 2>&1 || true
+                rm -f "$config_backup" "$dns_backup"
+                die "Removing DHCP reservation failed. Previous configuration was restored."
+            fi
+            rm -f "$config_backup" "$dns_backup"
+            success "Removed DHCP reservation for $mac."
+            ;;
+        *)
+            printf 'Usage:\n  sudo enra setup dhcp list\n  sudo enra setup dhcp reserve <segment> <MAC> <IPv4> [hostname]\n  sudo enra setup dhcp remove <MAC>\n'
+            return 2
+            ;;
+    esac
+}
+
+
     require_root setup-wifi
     require_systemd
     load_config
@@ -2917,7 +3066,7 @@ setup() {
         segment) setup_segment "$@" ;;
         firewall) setup_firewall "$@" ;;
         wifi) setup_wifi ;;
-        dns) setup_dns "$@" ;;
+        dns) setup_dns "$@" ;;\n        dhcp) setup_dhcp "$@" ;;
         *)
             if [[ "$#" -eq 0 ]] && ip link show dev "$action" >/dev/null 2>&1; then
                 setup_interface "$action"
@@ -2989,7 +3138,7 @@ SELF_PATH="$(readlink -f "$0")"
 ACTION="${1:-help}"
 case "$ACTION" in
     setup) setup "${@:2}" ;;
-    status) status ;;
+    status) status ;;\n    devices) devices ;;\n    doctor) validate ;;\n    dhcp) setup_dhcp "${@:2}" ;;\n    help|-h|--help) usage ;;
     preflight) preflight ;;
     reconcile) reconcile ;;
     monitor-links) monitor_links ;;
