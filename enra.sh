@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-readonly ENRA_VERSION="0.8.2"
+readonly ENRA_VERSION="0.8.3"
 readonly CONFIG_DIR="/etc/enra"
 readonly CONFIG_FILE="$CONFIG_DIR/enra.conf"
 readonly HOSTAPD_FILE="$CONFIG_DIR/hostapd.conf"
@@ -186,81 +186,24 @@ supports_ap_mode() {
 }
 
 check_ap_mode() {
-    local iface="$1" current_type was_up=no error_file error_output ap_type
+    local iface="$1" current_type
 
     [[ -n "$iface" ]] || die "No Wi-Fi interface was supplied for the AP-mode check."
     iw dev "$iface" info >/dev/null 2>&1 ||
         die "Wi-Fi interface $iface is not available."
     supports_ap_mode "$iface" ||
-        die "$iface does not advertise AP mode. Use a compatible Wi-Fi adapter and driver."
+        die "$iface does not advertise AP mode. Check the adapter and its Linux driver."
 
     current_type="$(iw dev "$iface" info 2>/dev/null | awk '$1 == "type" {print tolower($2); exit}')"
     [[ "$current_type" == "managed" || "$current_type" == "ap" ]] ||
-        die "$iface is currently in '$current_type' mode. ENRA expects an unused managed or AP-mode Wi-Fi interface before starting hostapd."
+        die "$iface is currently in '$current_type' mode. ENRA expects a managed or AP-mode interface."
 
     if iw dev "$iface" link 2>/dev/null | grep -q '^Connected to '; then
         die "$iface is currently connected to another Wi-Fi network. Disconnect it before using it as an ENRA access point."
     fi
 
-    if command -v rfkill >/dev/null 2>&1; then
-        rfkill unblock wifi >/dev/null 2>&1 || true
-    fi
-
-    if ip -o link show dev "$iface" 2>/dev/null | grep -Eq '<[^>]*UP([,>])'; then
-        was_up=yes
-    fi
-
-    error_file="$(mktemp)" || die "Could not create a temporary file for the Wi-Fi driver check."
-    if ! ip link set dev "$iface" down; then
-        rm -f "$error_file"
-        die "Could not bring $iface down for the AP-mode compatibility check."
-    fi
-
-    if [[ "$current_type" == "ap" ]] && ! iw dev "$iface" set type managed 2>"$error_file"; then
-        error_output="$(cat "$error_file")"
-        if [[ "$was_up" == "yes" ]]; then
-            ip link set dev "$iface" up >/dev/null 2>&1 || true
-        fi
-        rm -f "$error_file"
-        die "The previous AP process left $iface in AP mode and the driver could not reset it to managed mode. Kernel response: ${error_output:-no details returned}."
-    fi
-
-    if ! iw dev "$iface" set type __ap 2>"$error_file"; then
-        error_output="$(cat "$error_file")"
-        iw dev "$iface" set type managed >/dev/null 2>&1 || true
-        if [[ "$was_up" == "yes" ]]; then
-            ip link set dev "$iface" up >/dev/null 2>&1 || true
-        fi
-        rm -f "$error_file"
-        die "The driver advertises AP mode, but the kernel refused to switch $iface into AP mode. This usually means another Wi-Fi service still owns the interface, or the driver only partially supports AP mode. Kernel response: ${error_output:-no details returned}. Check NetworkManager, wpa_supplicant and iwd before retrying."
-    fi
-
-    ap_type="$(iw dev "$iface" info 2>/dev/null | awk '$1 == "type" {print tolower($2); exit}')"
-    if [[ "$ap_type" != "ap" ]]; then
-        iw dev "$iface" set type managed >/dev/null 2>&1 || true
-        if [[ "$was_up" == "yes" ]]; then
-            ip link set dev "$iface" up >/dev/null 2>&1 || true
-        fi
-        rm -f "$error_file"
-        die "The kernel accepted the AP-mode request for $iface but did not report the interface as AP. The driver cannot be trusted to run hostapd."
-    fi
-
-    if ! iw dev "$iface" set type managed 2>"$error_file"; then
-        error_output="$(cat "$error_file")"
-        if [[ "$was_up" == "yes" ]]; then
-            ip link set dev "$iface" up >/dev/null 2>&1 || true
-        fi
-        rm -f "$error_file"
-        die "The AP-mode test passed, but ENRA could not restore $iface to managed mode. Kernel response: ${error_output:-no details returned}."
-    fi
-
-    if [[ "$was_up" == "yes" ]] && ! ip link set dev "$iface" up; then
-        rm -f "$error_file"
-        die "The AP-mode test passed, but $iface could not be brought back up."
-    fi
-
-    rm -f "$error_file"
-    success "$iface passed the kernel AP-mode switch test."
+    success "$iface advertises AP support and is available for hostapd."
+    log "No interface-mode change was attempted. hostapd performs the actual switch to AP mode during startup."
 }
 
 wait_for_ap_mode() {
@@ -1288,7 +1231,6 @@ StartLimitBurst=3
 Type=simple
 ExecCondition=/usr/local/sbin/enra preflight
 ExecStartPre=/usr/local/sbin/enra driver-load
-ExecStartPre=/usr/local/sbin/enra ap-check
 ExecStart=$hostapd_bin $HOSTAPD_FILE
 Restart=on-failure
 RestartSec=5
