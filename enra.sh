@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-readonly ENRA_VERSION="0.9.1"
+readonly ENRA_VERSION="0.9.2"
 readonly CONFIG_DIR="/etc/enra"
 readonly CONFIG_FILE="$CONFIG_DIR/enra.conf"
 readonly HOSTAPD_FILE="$CONFIG_DIR/hostapd.conf"
@@ -2335,7 +2335,7 @@ validate() {
         elif firewall_rules="$(nft list chain inet enra forward 2>/dev/null)"; then
             for ((i = 0; i < segment_count; i++)); do
                 [[ -d "/sys/class/net/${SEGMENT_IFACES[$i]}" ]] || continue
-                expected_spoof_rule="iifname \"${SEGMENT_IFACES[$i]}\" meta nfproto ipv4 ip saddr != ${SEGMENT_NETWORKS[$i]} drop"
+                expected_spoof_rule="iifname \"${SEGMENT_IFACES[$i]}\" ip saddr != ${SEGMENT_NETWORKS[$i]} drop"
                 if grep -Fq -- "$expected_spoof_rule" <<< "$firewall_rules"; then
                     validate_check pass "IPv4 source validation is active on ${SEGMENT_IFACES[$i]}."
                 else
