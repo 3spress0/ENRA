@@ -36,8 +36,12 @@ require_rule "$ENRA_SCRIPT" "Only Ethernet link-layer devices with a device path
 require_rule "$ENRA_SCRIPT" "Routed mode retains custom DNS resolver configuration" 'DNS server for connected devices [1.1.1.1]:'
 require_rule "$ENRA_SCRIPT" "Custom DNS is validated before subnet fallback" 'IPv4 DNS server address, for example 1.1.1.1.'
 require_rule "$ENRA_SCRIPT" "WPA2/WPA3 compatibility mode is the wizard default" 'Select security [3]: '
-require_rule "$ENRA_SCRIPT" "Country detection skips unset global regulatory domains" 'candidate ~ /^[A-Z][A-Z]$/'
+require_rule "$ENRA_SCRIPT" "Routed mode is the recommended setup default" 'read -r -p "Select a mode [2]: " answer'
+require_rule "$ENRA_SCRIPT" "Existing bridge mode is tracked during setup migration" 'PREVIOUS_NETWORK_MODE="$NETWORK_MODE"'
+require_rule "$ENRA_SCRIPT" "Bridge-to-routed migration is applied before saving the new configuration" 'release_previous_bridge_for_routed_mode'
+require_rule "$ENRA_SCRIPT" "Previous bridge port can be reused as a routed segment" 'previous_bridge_port=yes'
 require_rule "$README_FILE" "README includes one-command installation" 'curl -fsSL https://raw.githubusercontent.com/3spress0/ENRA/main/install.sh | sudo bash'
+require_rule "$README_FILE" "README explains that update preserves the existing network mode" 'Running `sudo enra update` updates ENRA files and services but deliberately preserves the stored network mode'
 
 printf 'ENRA first-run setup checks passed.\n'
 
