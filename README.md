@@ -16,7 +16,7 @@
 ```
 
 **espress0's Network Routing Architecture**  
-`Version 0.8.3` | Linux network infrastructure
+`Version 0.8.4` | Linux network infrastructure
 
 ENRA turns a compatible Linux computer into a configurable Wi-Fi access point and network router. It discovers network adapters, guides you through setup, configures the required services and keeps the access point running when a cable or adapter is temporarily disconnected.
 
@@ -39,7 +39,7 @@ The setup wizard helps you:
 5. Set the Wi-Fi network name and password.
 6. Apply the configuration and start ENRA.
 
-Press Enter to accept a recommended default where one is offered. Keep a copy of the Wi-Fi password: ENRA stores it in a root-only configuration file and does not display it again after setup.
+Press Enter to accept the recommended defaults. Routed mode is the default because it creates a separate network behind the upstream connection. Choose Bridge explicitly when you only want an additional access point on an existing LAN. Keep a copy of the Wi-Fi password: ENRA stores it in a root-only configuration file and does not display it again after setup.
 
 To install without starting the wizard, run the installer with `--install-only`:
 
@@ -78,7 +78,9 @@ The setup wizard asks how connected devices should reach your network.
 | Mode | What ENRA does | Choose it when |
 |---|---|---|
 | **Bridge** | Adds Wi-Fi to an existing Ethernet LAN. Your current router or firewall continues to provide DHCP, DNS, routing and network policy. | You want an additional access point on the same network. |
-| **Routed** | Creates a separate IPv4 network and provides DHCP, routing, NAT and firewall isolation. | You want ENRA clients on a separate network behind your existing router. |
+| **Routed** | Creates a separate IPv4 network and provides DHCP, routing, NAT and firewall isolation. | You want ENRA clients on a separate network behind your existing router. This is the default mode. |
+
+To change an existing installation from Bridge to Routed, run `sudo enra setup` and select Routed. ENRA now releases the previous bridge before reusing its Ethernet adapter as a routed segment. Running `sudo enra update` updates ENRA files and services but deliberately preserves the stored network mode; it does not switch an existing installation by itself.
 
 ### Bridge mode
 
