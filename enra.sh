@@ -2116,7 +2116,7 @@ devices() {
     [[ -f "$CONFIG_FILE" ]] || die "ENRA is not configured. Run: sudo enra setup"
     load_config
     [[ "$NETWORK_MODE" == "routed" ]] || die "Device inventory is currently available in Routed mode."
-    local now iface ip_addr mac state expiry lease_mac lease_ip lease_host lease_client
+    local now iface ip_addr mac state expiry lease_mac lease_ip lease_host
     local -A device_macs=() device_hosts=() device_states=() device_ifaces=()
     now="$(date +%s)"
     if [[ -r "$DNSMASQ_LEASE_FILE" ]]; then
