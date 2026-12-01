@@ -1526,29 +1526,30 @@ hotplug_add() (
     require_systemd
     [[ "$#" -eq 1 ]] || die "Usage: sudo enra hotplug-add <interface>"
     local iface="$1" path index gateway prefix network dhcp_start dhcp_end mac old_iface
-    local config_backup dnsmasq_backup
+    local config_backup dnsmasq_backup force="${ENRA_FORCE_HOTPLUG:-no}"
 
     install -d -m 0755 /run/lock
     exec 9>/run/lock/enra-hotplug.lock
     flock -w 60 9 || die "Timed out waiting for another ENRA interface update."
 
     load_config
-    if ! systemctl is-active --quiet enra-link-monitor.service; then
-        log "ENRA is stopped; ignoring automatic interface event."
-        return 0
+    if [[ "$force" != "yes" ]]; then
+        if ! systemctl is-active --quiet enra-link-monitor.service; then
+            log "ENRA is stopped; ignoring automatic interface event."
+            return 0
+        fi
+        if ! systemctl is-active --quiet enra-network.service; then
+            log "ENRA network service is not active; ignoring non-core interface event."
+            return 0
+        fi
+        case "${AUTO_ADD_INTERFACES,,}" in
+            true|yes|1|on) ;;
+            *) log "Automatic NIC integration is disabled in $CONFIG_FILE."; return 0 ;;
+        esac
     fi
     if [[ "$iface" == "$WIFI_IF" || "$iface" == "$UPLINK_IF" ]]; then
-        log "Core interface event received for $iface; the link monitor will reconcile service state."
-        return 0
+        die "$iface is already assigned as a core ENRA interface."
     fi
-    if ! systemctl is-active --quiet enra-network.service; then
-        log "ENRA network service is not active; ignoring non-core interface event."
-        return 0
-    fi
-    case "${AUTO_ADD_INTERFACES,,}" in
-        true|yes|1|on) ;;
-        *) log "Automatic NIC integration is disabled in $CONFIG_FILE."; return 0 ;;
-    esac
     if [[ "$NETWORK_MODE" != "routed" ]]; then
         log "Automatic NIC integration is only enabled in routed mode. Bridge mode remains unchanged."
         return 0
@@ -1607,7 +1608,7 @@ hotplug_add() (
         fi
     done
 
-    if interface_is_excluded "$iface"; then
+    if [[ "$force" != "yes" ]] && interface_is_excluded "$iface"; then
         log "Skipping excluded interface: $iface"
         return 0
     fi
