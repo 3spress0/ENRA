@@ -1952,8 +1952,14 @@ network_up() {
                 warn "Skipping stale inter-segment rule: $pair"
                 continue
             fi
-            inter_segment_rule+="$inter_segment_separator"iifname'" "'$from_iface'"'" oifname'" "'$to_iface'"'" meta nfproto ipv4 ip saddr '"'${SEGMENT_NETWORKS[$from_index]}'"'" ip daddr '"'${SEGMENT_NETWORKS[$to_index]}'"'" accept'
-            inter_segment_separator=
+            inter_segment_rule+="$inter_segment_separator"
+            inter_segment_rule+="iifname \"$from_iface\" oifname \"$to_iface\" meta nfproto ipv4 ip saddr ${SEGMENT_NETWORKS[$from_index]} ip daddr ${SEGMENT_NETWORKS[$to_index]} accept"
+            inter_segment_separator=$'\\n        '
+            inter_segment_rule+="$inter_segment_separator"
+            inter_segment_rule+="iifname \"$to_iface\" oifname \"$from_iface\" meta nfproto ipv4 ip saddr ${SEGMENT_NETWORKS[$to_index]} ip daddr ${SEGMENT_NETWORKS[$from_index]} accept"
+            inter_segment_separator=$'\\n        '
+        done
+    fi
 
     install -d -m 700 /run/enra
     if [[ ! -f /run/enra/ip_forward.previous ]]; then
