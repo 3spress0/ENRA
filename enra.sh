@@ -2735,8 +2735,8 @@ setup_segment() {
     local action="${1:-help}"
     shift || true
     case "$action" in
-        add) setup_interface "${@" ;;
-        remove) remove_segment "${@" ;;
+        add) setup_interface "$@" ;;
+        remove) remove_segment "$@" ;;
         list)
             require_root setup-segment-list
             load_config
@@ -2908,12 +2908,12 @@ setup() {
     shift || true
     case "$action" in
         full|wizard) setup_full ;;
-        hostname) setup_hostname "${@" ;;
-        interface) setup_interface "${@" ;;
-        segment) setup_segment "${@" ;;
-        firewall) setup_firewall "${@" ;;
+        hostname) setup_hostname "$@" ;;
+        interface) setup_interface "$@" ;;
+        segment) setup_segment "$@" ;;
+        firewall) setup_firewall "$@" ;;
         wifi) setup_wifi ;;
-        dns) setup_dns "${@" ;;
+        dns) setup_dns "$@" ;;
         *)
             if [[ "$#" -eq 0 ]] && ip link show dev "$action" >/dev/null 2>&1; then
                 setup_interface "$action"
