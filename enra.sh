@@ -2112,8 +2112,6 @@ driver_load() {
     die "Wireless interface $WIFI_IF did not appear."
 }
 
-service_report() {
-
 devices() {
     [[ -f "$CONFIG_FILE" ]] || die "ENRA is not configured. Run: sudo enra setup"
     load_config
@@ -2131,12 +2129,12 @@ devices() {
         done < "$DNSMASQ_LEASE_FILE"
     fi
     for iface in "${SEGMENT_IFACES[@]}"; do
-        while read -r ip_addr _ _ mac state _; do
+        while read -r ip_addr mac state; do
             [[ -n "${ip_addr:-}" && "${mac:-}" == *:* ]] || continue
             device_macs["$ip_addr"]="$mac"
             device_states["$ip_addr"]="${state:-UNKNOWN}"
             device_ifaces["$ip_addr"]="$iface"
-        done < <(ip neigh show dev "$iface" 2>/dev/null || true)
+        done < <(ip neigh show dev "$iface" 2>/dev/null | awk '{mac=""; for (i=1;i<=NF;i++) if ($i=="lladdr") mac=$(i+1); if (mac!="") print $1,mac,$NF}' || true)
     done
     printf '%-16s %-18s %-22s %-14s %-16s\n' "IP ADDRESS" "MAC ADDRESS" "HOSTNAME" "SEGMENT" "NEIGHBOUR STATE"
     printf '%-16s %-18s %-22s %-14s %-16s\n' "----------------" "------------------" "----------------------" "--------------" "----------------"
@@ -2157,6 +2155,7 @@ devices() {
 }
 
 
+service_report() {
     local label="$1" unit="$2" active enabled
     active="$(systemctl is-active "$unit" 2>/dev/null || true)"
     enabled="$(systemctl is-enabled "$unit" 2>/dev/null || true)"
@@ -2925,7 +2924,6 @@ setup_firewall() {
     esac
 }
 
-setup_wifi() {
 setup_dhcp() {
     require_root setup-dhcp
     require_systemd
@@ -3014,6 +3012,7 @@ setup_dhcp() {
 }
 
 
+setup_wifi() {
     require_root setup-wifi
     require_systemd
     load_config
@@ -3138,7 +3137,11 @@ SELF_PATH="$(readlink -f "$0")"
 ACTION="${1:-help}"
 case "$ACTION" in
     setup) setup "${@:2}" ;;
-    status) status ;;\n    devices) devices ;;\n    doctor) validate ;;\n    dhcp) setup_dhcp "${@:2}" ;;\n    help|-h|--help) usage ;;
+    status) status ;;
+    devices) devices ;;
+    doctor) validate ;;
+    dhcp) setup_dhcp "${@:2}" ;;
+    help|-h|--help) usage ;;
     preflight) preflight ;;
     reconcile) reconcile ;;
     monitor-links) monitor_links ;;
