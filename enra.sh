@@ -258,7 +258,9 @@ wait_for_ap_mode() {
     local iface="$1" attempts=0 current_type
     while (( attempts < 10 )); do
         current_type="$(iw dev "$iface" info 2>/dev/null | awk '$1 == "type" {print tolower($2); exit}')"
-        [[ "$current_type" == "ap" ]] && return 0
+        if [[ "$current_type" == "ap" ]] && systemctl is-active --quiet enra-ap.service; then
+            return 0
+        fi
         attempts=$((attempts + 1))
         sleep 1
     done
