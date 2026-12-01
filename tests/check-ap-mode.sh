@@ -90,13 +90,22 @@ supports_ap_mode() {
 EOF
 cat "$tmp_dir/check-ap-mode.sh" >> "$tmp_dir/helpers.sh"
 
+cat > "$tmp_dir/run-check.sh" <<'EOF'
+#!/usr/bin/env bash
+set -Eeuo pipefail
+source "$ENRA_TEST_HELPERS"
+check_ap_mode wlan0
+EOF
+chmod +x "$tmp_dir/run-check.sh"
+
 export PATH="$tmp_dir/bin:$PATH"
+export ENRA_TEST_HELPERS="$tmp_dir/helpers.sh"
 export ENRA_TEST_MODE="$tmp_dir/mode"
 export ENRA_TEST_CALLS="$tmp_dir/calls"
 
 printf 'managed\n' > "$ENRA_TEST_MODE"
 : > "$ENRA_TEST_CALLS"
-bash -c 'source "$1"; check_ap_mode wlan0' _ "$tmp_dir/helpers.sh" >/dev/null
+"$tmp_dir/run-check.sh" >/dev/null
 
 [[ "$(cat "$ENRA_TEST_MODE")" == "managed" ]] || {
     printf '[FAIL] Successful AP-mode probe did not restore managed mode.\n' >&2
@@ -111,11 +120,7 @@ printf '[PASS] AP-mode probe switches to AP and restores the original interface 
 printf 'managed\n' > "$ENRA_TEST_MODE"
 : > "$ENRA_TEST_CALLS"
 set +e
-(
-    export ENRA_TEST_AP_FAIL=yes
-    source "$tmp_dir/helpers.sh"
-    check_ap_mode wlan0
-) > "$tmp_dir/failure.out" 2>&1
+ENRA_TEST_AP_FAIL=yes "$tmp_dir/run-check.sh" > "$tmp_dir/failure.out" 2>&1
 status=$?
 set -e
 output="$(cat "$tmp_dir/failure.out")"
@@ -135,11 +140,7 @@ printf '[PASS] Failed AP-mode probe reports the kernel error and restores the in
 printf 'managed\n' > "$ENRA_TEST_MODE"
 : > "$ENRA_TEST_CALLS"
 set +e
-(
-    export ENRA_TEST_CONNECTED=yes
-    source "$tmp_dir/helpers.sh"
-    check_ap_mode wlan0
-) > "$tmp_dir/connected.out" 2>&1
+ENRA_TEST_CONNECTED=yes "$tmp_dir/run-check.sh" > "$tmp_dir/connected.out" 2>&1
 status=$?
 set -e
 output="$(cat "$tmp_dir/connected.out")"
