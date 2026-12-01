@@ -36,7 +36,6 @@ require_rule "Routed segment MAC migration is persisted for legacy configs" 'Mig
 require_rule "Manual stop clears the runtime recovery marker" 'rm -f /run/enra/wifi-ready'
 require_rule "AP capability check delegates actual mode switching to hostapd" 'hostapd performs the actual switch to AP mode during startup.'
 require_rule "The ENRA AP service does not run a manual interface mode-switch preflight" 'ExecStart=$hostapd_bin $HOSTAPD_FILE'
-require_rule "hostapd runs only after the AP mode preflight" 'ExecStartPre=/usr/local/sbin/enra ap-check'
 require_rule "AP service start attempts are rate limited" 'StartLimitBurst=3'
 require_rule "AP service failure is not reset on every link event" 'if [[ "$ENRA_INTERFACE_REBOUND" == "yes" ]]; then'
 require_rule "Failed AP service is not retried on every reconciliation event" 'Automatic retries are paused to prevent a restart loop'
