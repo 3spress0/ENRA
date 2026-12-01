@@ -2403,9 +2403,9 @@ remove_segment() {
     systemctl is-active --quiet enra-network.service ||
         die "ENRA networking is stopped. Start ENRA before removing a segment."
 
-    local iface="$1" index=-1 i excluded found=no answer
+    local iface="$1" index=-1 i excluded found=no answer pair pair_from pair_to
     local config_backup dnsmasq_backup expected_address
-    local -a excluded_ifaces=()
+    local -a excluded_ifaces=() remaining_pairs=()
     for ((i = 0; i < ${#SEGMENT_IFACES[@]}; i++)); do
         if [[ "${SEGMENT_IFACES[$i]}" == "$iface" ]]; then
             index="$i"
@@ -2436,6 +2436,14 @@ remove_segment() {
     SEGMENT_NETWORKS=("${SEGMENT_NETWORKS[@]:0:index}" "${SEGMENT_NETWORKS[@]:$((index + 1))}")
     SEGMENT_DHCP_STARTS=("${SEGMENT_DHCP_STARTS[@]:0:index}" "${SEGMENT_DHCP_STARTS[@]:$((index + 1))}")
     SEGMENT_DHCP_ENDS=("${SEGMENT_DHCP_ENDS[@]:0:index}" "${SEGMENT_DHCP_ENDS[@]:$((index + 1))}")
+
+    for pair in "${SEGMENT_ALLOW_PAIRS[@]}"; do
+        IFS='|' read -r pair_from pair_to <<< "$pair"
+        if [[ "$pair_from" != "$iface" && "$pair_to" != "$iface" ]]; then
+            remaining_pairs+=("$pair")
+        fi
+    done
+    SEGMENT_ALLOW_PAIRS=("${remaining_pairs[@]}")
 
     SEGMENT_NAMES=("Wi-Fi")
     for ((i = 1; i < ${#SEGMENT_IFACES[@]}; i++)); do
@@ -2688,7 +2696,7 @@ setup_hostname() {
 setup_interface() (
     require_root setup-interface
     require_systemd
-    [[ "${#" -eq 1 ]] || die "Usage: sudo enra setup interface <ethernet-interface>"
+    [[ "$#" -eq 1 ]] || die "Usage: sudo enra setup interface <ethernet-interface>"
     load_config
     [[ "$NETWORK_MODE" == "routed" ]] ||
         die "Adding an ENRA-managed Ethernet segment requires Routed mode."
@@ -2792,7 +2800,7 @@ setup_firewall() {
             fi
             ;;
         allow|deny)
-            [[ "${#" -eq 3 ]] || die "Usage: sudo enra setup firewall $action <interface-a> <interface-b>"
+            [[ "$#" -eq 3 ]] || die "Usage: sudo enra setup firewall $action <interface-a> <interface-b>"
             [[ "$first" =~ ^[[:alnum:]_.:-]{1,15}$ && "$second" =~ ^[[:alnum:]_.:-]{1,15}$ ]] ||
                 die "Invalid interface name."
             [[ "$first" != "$second" ]] || die "Choose two different segments."
@@ -2907,7 +2915,7 @@ setup() {
         wifi) setup_wifi ;;
         dns) setup_dns "${@" ;;
         *)
-            if [[ "${#" -eq 0 ]] && ip link show dev "$action" >/dev/null 2>&1; then
+            if [[ "$#" -eq 0 ]] && ip link show dev "$action" >/dev/null 2>&1; then
                 setup_interface "$action"
             else
                 printf 'Unknown setup target: %s\\n' "$action" >&2
