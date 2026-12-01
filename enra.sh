@@ -180,9 +180,9 @@ supports_ap_mode() {
     [[ -n "$phy" ]] || return 1
     iw phy "$phy" info 2>/dev/null |
         awk '/Supported interface modes:/ {found=1; next}
-             found && /^[[:space:]]+\*/ {if ($2 == "AP") exit 0; next}
-             found && !/^[[:space:]]/ {exit 1}
-             END {if (!found) exit 1}'
+             found && /^[[:space:]]+\*/ && $2 == "AP" {has_ap=1}
+             found && !/^[[:space:]]/ {exit (has_ap ? 0 : 1)}
+             END {if (!found || !has_ap) exit 1}'
 }
 
 check_ap_mode() {
