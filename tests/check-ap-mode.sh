@@ -125,7 +125,7 @@ status=$?
 set -e
 output="$(cat "$tmp_dir/failure.out")"
 if (( status == 0 )) || ! grep -q 'Device or resource busy' <<< "$output"; then
-    printf '[FAIL] AP-mode probe did not report the kernel's driver error.\n' >&2
+    printf '[FAIL] AP-mode probe did not report the kernel driver error.\n' >&2
     printf '%s\n' "$output" >&2
     exit 1
 fi
