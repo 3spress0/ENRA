@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-readonly ENRA_VERSION="0.8.3"
+readonly ENRA_VERSION="0.8.4"
 readonly CONFIG_DIR="/etc/enra"
 readonly CONFIG_FILE="$CONFIG_DIR/enra.conf"
 readonly HOSTAPD_FILE="$CONFIG_DIR/hostapd.conf"
@@ -586,14 +586,13 @@ choose_network_mode() {
     printf '  2) Create a separate network (Routed)\n'
     printf '     ENRA provides IP addresses, routing and isolation for connected devices.\n'
     printf '     Choose this when ENRA should create its own network behind your router.\n'
-    read -r -p "Select a mode [1]: " answer
+    read -r -p "Select a mode [2]: " answer
     case "$answer" in
-        ""|1|bridge) NETWORK_MODE="bridge" ;;
-        2|routed) NETWORK_MODE="routed" ;;
+        1|bridge) NETWORK_MODE="bridge" ;;
+        ""|2|routed) NETWORK_MODE="routed" ;;
         *) die "Enter 1 to join your existing network, or 2 to create a separate network." ;;
     esac
 }
-
 
 choose_interface() {
     local prompt="$1" protect_default="$2" iface path kind link ipv4 route selected
@@ -734,11 +733,31 @@ validate_bridge_port() {
 
 
 validate_routed_port() {
-    local iface="$1" i expected
+    local iface="$1" i expected master previous_bridge_port=no
     [[ "$iface" =~ ^[[:alnum:]_.:-]{1,15}$ ]] || die "Unsupported interface name: $iface"
-    [[ ! -L "/sys/class/net/$iface/master" ]] || die "$iface is already attached to a bridge/master."
+    if [[ -L "/sys/class/net/$iface/master" ]]; then
+        master="$(basename "$(readlink -f "/sys/class/net/$iface/master")")"
+        if [[ "$PREVIOUS_NETWORK_MODE" == "bridge" &&
+              "$iface" == "$PREVIOUS_BRIDGE_UPLINK_IF" &&
+              "$master" == "$BRIDGE_IF" ]]; then
+            previous_bridge_port=yes
+        else
+            die "$iface is already attached to a bridge/master."
+        fi
+    fi
     if iw dev 2>/dev/null | awk '$1 == "Interface" {print $2}' | grep -Fxq "$iface"; then
         die "$iface is wireless. Additional routed segments currently require dedicated Ethernet interfaces."
+    fi
+
+    if [[ "$previous_bridge_port" == "yes" ]]; then
+        if ip -o address show dev "$iface" scope global 2>/dev/null | grep -q .; then
+            die "$iface has a global IP address while still attached to the previous ENRA bridge. Stop and inspect the bridge before reconfiguring."
+        fi
+        if grep -RqsE "^[[:space:]]*(auto|allow-hotplug|iface)[[:space:]]+$iface([[:space:]]|$)" \
+            /etc/network/interfaces /etc/network/interfaces.d 2>/dev/null; then
+            die "$iface is configured by ifupdown. Remove that stanza before assigning it to an ENRA segment."
+        fi
+        return 0
     fi
 
     # A segment already managed by the previous ENRA configuration may keep
@@ -1267,13 +1286,20 @@ setup() {
     detect_platform
     print_banner
     install_packages base
+    PREVIOUS_NETWORK_MODE=""
+    PREVIOUS_BRIDGE_UPLINK_IF=""
+    PREVIOUS_BRIDGE_ADDRESSES=()
     PREVIOUS_SEGMENT_IFACES=()
     PREVIOUS_SEGMENT_GATEWAYS=()
     PREVIOUS_SEGMENT_PREFIXES=()
     PREVIOUS_SEGMENT_NETWORKS=()
     if [[ -r "$CONFIG_FILE" ]]; then
         load_config
-        if [[ "${NETWORK_MODE:-}" == "routed" ]]; then
+        PREVIOUS_NETWORK_MODE="$NETWORK_MODE"
+        if [[ "$NETWORK_MODE" == "bridge" ]]; then
+            PREVIOUS_BRIDGE_UPLINK_IF="$UPLINK_IF"
+            PREVIOUS_BRIDGE_ADDRESSES=("${BRIDGE_ADDRESSES[@]}")
+        elif [[ "$NETWORK_MODE" == "routed" ]]; then
             PREVIOUS_SEGMENT_IFACES=("${SEGMENT_IFACES[@]}")
             PREVIOUS_SEGMENT_GATEWAYS=("${SEGMENT_GATEWAYS[@]}")
             PREVIOUS_SEGMENT_PREFIXES=("${SEGMENT_PREFIXES[@]}")
@@ -1307,6 +1333,7 @@ setup() {
     fi
     configure_radio
     configure_security
+    release_previous_bridge_for_routed_mode
     write_configuration
     configure_network_manager
     configure_networkd_unmanaged
@@ -1961,6 +1988,63 @@ network_down() {
             rm -f /run/enra/ip_forward.previous
         fi
     fi
+}
+
+release_previous_bridge_for_routed_mode() {
+    [[ "$PREVIOUS_NETWORK_MODE" == "bridge" && "$NETWORK_MODE" == "routed" ]] || return 0
+
+    local previous_iface="$PREVIOUS_BRIDGE_UPLINK_IF"
+    local segment_iface address family previous_iface_is_segment=no master
+
+    [[ -n "$previous_iface" ]] || die "The previous bridge uplink is not recorded."
+    [[ -d "/sys/class/net/$previous_iface" ]] || die "The previous bridge adapter $previous_iface is missing. Reconnect it before switching to routed mode."
+
+    for segment_iface in "${SEGMENT_IFACES[@]}"; do
+        if [[ "$segment_iface" == "$previous_iface" ]]; then
+            previous_iface_is_segment=yes
+            break
+        fi
+    done
+
+    log "Releasing the previous bridge before applying routed networking."
+    systemctl stop enra-link-monitor.service enra-ap.service enra-dnsmasq.service 2>/dev/null || true
+    systemctl stop enra-network.service ||
+        die "Could not stop the previous ENRA bridge. Inspect: journalctl -u enra-network.service -n 60 --no-pager"
+
+    # Handle a bridge left behind when its network service was already inactive.
+    if [[ -d "/sys/class/net/$BRIDGE_IF/bridge" ]]; then
+        if [[ -L "/sys/class/net/$previous_iface/master" ]]; then
+            master="$(basename "$(readlink -f "/sys/class/net/$previous_iface/master")")"
+            [[ "$master" == "$BRIDGE_IF" ]] ||
+                die "$previous_iface is attached to unexpected master $master."
+            ip link set dev "$previous_iface" nomaster ||
+                die "Could not detach $previous_iface from $BRIDGE_IF."
+        fi
+        move_global_addresses "$BRIDGE_IF" "$previous_iface" ||
+            die "Could not move the previous bridge addresses back to $previous_iface."
+        ip link set dev "$BRIDGE_IF" down ||
+            die "Could not bring down the previous ENRA bridge."
+        ip link delete dev "$BRIDGE_IF" type bridge ||
+            die "Could not remove the previous ENRA bridge."
+    fi
+
+    if [[ "$previous_iface_is_segment" == "yes" ]]; then
+        for address in "${PREVIOUS_BRIDGE_ADDRESSES[@]}"; do
+            if [[ "$address" == *:* ]]; then
+                family="-6"
+            else
+                family="-4"
+            fi
+            ip "$family" address del "$address" dev "$previous_iface" 2>/dev/null || true
+        done
+        if ip -o address show dev "$previous_iface" scope global 2>/dev/null | grep -q .; then
+            die "$previous_iface still has a global IP address. Remove it before using the adapter as a routed segment."
+        fi
+    fi
+
+    [[ ! -L "/sys/class/net/$previous_iface/master" ]] ||
+        die "$previous_iface is still attached to a bridge/master."
+    success "Previous bridge released. Routed networking can now use its Ethernet adapter."
 }
 driver_load() {
     require_root driver-load
