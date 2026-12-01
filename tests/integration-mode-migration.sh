@@ -65,7 +65,7 @@ ip -n "$namespace" link set enra-peer0 up
 
 ip netns exec "$namespace" env PATH="$tmp_dir/bin:$PATH" bash -c '
     set -Eeuo pipefail
-    die() { printf "[ERROR] %s\\n" "$*" >&2; exit 1; }
+    die() { printf "[ERROR] %s\n" "$*" >&2; exit 1; }
     log() { :; }
     success() { :; }
     source "$1"
@@ -86,11 +86,11 @@ fi
 ip netns exec "$namespace" bash -c '
     set -Eeuo pipefail
     [[ ! -L /sys/class/net/enra-test0/master ]] || {
-        printf "[FAIL] Ethernet segment remains attached to a bridge.\\n" >&2
+        printf "[FAIL] Ethernet segment remains attached to a bridge.\n" >&2
         exit 1
     }
     if ip -o address show dev enra-test0 scope global | grep -q .; then
-        printf "[FAIL] Previous bridge IP addresses remain on the routed segment.\\n" >&2
+        printf "[FAIL] Previous bridge IP addresses remain on the routed segment.\n" >&2
         exit 1
     fi
 '
