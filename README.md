@@ -97,6 +97,8 @@ Existing router / firewall
 
 Bridge mode requires a dedicated wired adapter connected to the LAN you want to extend. ENRA protects the adapter carrying the Linux host's current default route. Do not choose the computer's only management or internet connection as the bridge port.
 
+When the selected adapter has static global IPv4 or IPv6 addresses, ENRA moves those addresses to `br-enra` and stores them in its configuration so they are restored on startup. Stopping ENRA moves the addresses back to the wired adapter. Interfaces with dynamically assigned DHCP or SLAAC addresses are rejected because a temporary lease cannot safely be persisted as a static bridge address. Configure a static address for the bridge or use routed mode instead. Interfaces managed explicitly by ifupdown must also be reconfigured before ENRA can claim them.
+
 The upstream router controls the network policy for wireless clients. Bridge mode does not create a separate guest-network security boundary.
 
 ### Routed mode
