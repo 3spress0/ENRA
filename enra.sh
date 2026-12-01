@@ -1045,10 +1045,10 @@ save_main_config() {
 }
 
 write_configuration() {
-    local ssid_bytes
+    local ssid_bytes ssid_default="${SSID:-ENRA Wi-Fi}"
     printf '\nChoose the Wi-Fi name that will appear on phones, laptops and other devices.\n' >&2
-    read -r -p "Wi-Fi network name [ENRA Wi-Fi]: " SSID
-    SSID="${SSID:-ENRA Wi-Fi}"
+    read -r -p "Wi-Fi network name [$ssid_default]: " SSID
+    SSID="${SSID:-$ssid_default}"
     ssid_bytes="$(LC_ALL=C printf '%s' "$SSID" | wc -c)"
     [[ "$ssid_bytes" -ge 1 && "$ssid_bytes" -le 32 ]] || die "Wi-Fi name must contain 1-32 bytes."
     [[ "$SSID" =~ ^[[:print:]]+$ ]] || die "Wi-Fi name must contain printable ASCII characters."
