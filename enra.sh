@@ -78,9 +78,6 @@ load_config() {
     if [[ -z "${SEGMENT_ALLOW_PAIRS+x}" ]]; then
         SEGMENT_ALLOW_PAIRS=()
     fi
-    if [[ -z "${DHCP_RESERVATIONS+x}" ]]; then
-        DHCP_RESERVATIONS=()
-    fi
 
     # Migrate existing single-Wi-Fi routed configurations in memory.
     if [[ "$NETWORK_MODE" == "routed" && -z "${SEGMENT_IFACES+x}" ]]; then
@@ -1035,7 +1032,6 @@ save_main_config() {
             "${AUTO_UP_INTERFACES:-true}" "${AUTO_UP_EXCLUDE:-}" "${AUTO_ADD_INTERFACES:-true}"
         printf 'ALLOW_INTER_SEGMENT_TRAFFIC=%q\n' "${ALLOW_INTER_SEGMENT_TRAFFIC:-false}"
         write_config_array SEGMENT_ALLOW_PAIRS "${SEGMENT_ALLOW_PAIRS[@]}"
-        write_config_array DHCP_RESERVATIONS "${DHCP_RESERVATIONS[@]}"
         if [[ "$NETWORK_MODE" == "bridge" ]]; then
             write_config_array BRIDGE_ADDRESSES "${BRIDGE_ADDRESSES[@]}"
         elif [[ "$NETWORK_MODE" == "routed" ]]; then
@@ -1094,30 +1090,17 @@ write_hostapd_config() {
 
 
 write_dnsmasq_config() {
-    local i tag netmask reservation reservation_iface reservation_mac reservation_ip reservation_host
+    local i tag netmask
     install -d -m 0755 "$(dirname "$DNSMASQ_LEASE_FILE")"
     {
-        printf 'bind-dynamic\\nexcept-interface=lo\\nno-resolv\\nserver=%s\\ndhcp-authoritative\\ndhcp-leasefile=%s\\n' "$DNS_UPSTREAM" "$DNSMASQ_LEASE_FILE"
+        printf 'bind-dynamic\nexcept-interface=lo\nno-resolv\nserver=%s\ndhcp-authoritative\ndhcp-leasefile=%s\n' "$DNS_UPSTREAM" "$DNSMASQ_LEASE_FILE"
         for ((i = 0; i < ${#SEGMENT_IFACES[@]}; i++)); do
             tag="enrasegment$i"
             netmask="$(python3 -c 'import ipaddress,sys; print(ipaddress.IPv4Network("0.0.0.0/" + sys.argv[1]).netmask)' "${SEGMENT_PREFIXES[$i]}")"
-            printf 'interface=%s\\n' "${SEGMENT_IFACES[$i]}"
-            printf 'dhcp-range=set:%s,%s,%s,%s,12h\\n' "$tag" "${SEGMENT_DHCP_STARTS[$i]}" "${SEGMENT_DHCP_ENDS[$i]}" "$netmask"
-            printf 'dhcp-option=tag:%s,option:router,%s\\n' "$tag" "${SEGMENT_GATEWAYS[$i]}"
-            printf 'dhcp-option=tag:%s,option:dns-server,%s\\n' "$tag" "${SEGMENT_GATEWAYS[$i]}"
-        done
-        for reservation in "${DHCP_RESERVATIONS[@]}"; do
-            IFS='|' read -r reservation_iface reservation_mac reservation_ip reservation_host <<< "$reservation"
-            for ((i = 0; i < ${#SEGMENT_IFACES[@]}; i++)); do
-                [[ "$reservation_iface" == "${SEGMENT_IFACES[$i]}" ]] || continue
-                tag="enrasegment$i"
-                if [[ -n "$reservation_host" ]]; then
-                    printf 'dhcp-host=%s,tag:%s,%s,%s,infinite\\n' "$reservation_mac" "$tag" "$reservation_ip" "$reservation_host"
-                else
-                    printf 'dhcp-host=%s,tag:%s,%s,infinite\\n' "$reservation_mac" "$tag" "$reservation_ip"
-                fi
-                break
-            done
+            printf 'interface=%s\n' "${SEGMENT_IFACES[$i]}"
+            printf 'dhcp-range=set:%s,%s,%s,%s,12h\n' "$tag" "${SEGMENT_DHCP_STARTS[$i]}" "${SEGMENT_DHCP_ENDS[$i]}" "$netmask"
+            printf 'dhcp-option=tag:%s,option:router,%s\n' "$tag" "${SEGMENT_GATEWAYS[$i]}"
+            printf 'dhcp-option=tag:%s,option:dns-server,%s\n' "$tag" "${SEGMENT_GATEWAYS[$i]}"
         done
     } > "$DNSMASQ_FILE"
     chmod 600 "$DNSMASQ_FILE"
