@@ -34,5 +34,10 @@ require_rule "Saved Wi-Fi driver module is loaded during adapter discovery" 'mod
 require_rule "Bridge uplink is reattached after an adapter returns" 'Bridge uplink $UPLINK_IF is not attached to $BRIDGE_IF; scheduling bridge recovery.'
 require_rule "Routed segment MAC migration is persisted for legacy configs" 'Migrated routed segment adapter identities into the ENRA configuration.'
 require_rule "Manual stop clears the runtime recovery marker" 'rm -f /run/enra/wifi-ready'
+require_rule "Bridge setup captures existing static interface addresses" 'capture_bridge_addresses "$iface"'
+require_rule "Dynamic bridge addresses are rejected instead of persisted as static leases" 'dynamically assigned global IP address'
+require_rule "Bridge addresses are saved in the persistent ENRA configuration" 'write_config_array BRIDGE_ADDRESSES'
+require_rule "Bridge startup moves uplink addresses to br-enra" 'move_global_addresses "$UPLINK_IF" "$BRIDGE_IF"'
+require_rule "Bridge shutdown restores addresses to the uplink" 'move_global_addresses "$BRIDGE_IF" "$UPLINK_IF"'
 
 printf 'ENRA interface lifecycle contract checks passed.\n'
