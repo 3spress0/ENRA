@@ -3100,6 +3100,10 @@ Usage:
   sudo enra setup firewall <action>       Manage inter-segment access rules
   sudo enra setup wifi                    Reconfigure Wi-Fi without changing segments
   sudo enra setup dns [IPv4]              Change the DNS resolver for routed clients
+  sudo enra setup dhcp <list|reserve|remove> Manage static DHCP reservations
+  sudo enra devices                       Show connected and recently leased devices
+  sudo enra doctor                        Run configuration and service diagnostics
+  sudo enra help                          Show this help
   sudo enra status      Show configuration and service health
   sudo enra /validate   Check configuration, interfaces, firewall and services
   sudo enra preflight   Check whether required interfaces are available
