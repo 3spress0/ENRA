@@ -1286,7 +1286,7 @@ EOF
     udevadm control --reload-rules 2>/dev/null || true
 }
 
-setup() {
+setup_full() {
     require_root setup
     require_systemd
     detect_platform
@@ -2655,6 +2655,262 @@ update() {
     [[ -x "$UPDATE_SCRIPT" ]] || die "Update helper is missing. Run sudo ./install.sh or sudo ./update.sh from the ENRA repository."
     exec "$UPDATE_SCRIPT"
 }
+setup_hostname() {
+    require_root setup-hostname
+    command -v hostnamectl >/dev/null 2>&1 || die "hostnamectl is required to change the system hostname."
+
+    local current target
+    current="$(hostnamectl --static 2>/dev/null || hostname)"
+    target="${1:-}"
+    if [[ -z "$target" ]]; then
+        read -r -p "New system hostname [$current]: " target
+        target="${target:-$current}"
+    fi
+    [[ "$target" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]] ||
+        die "Hostname must be 1-63 characters, start and end with a letter or number, and contain only letters, numbers or hyphens."
+    [[ "$target" != "$current" ]] || {
+        log "Hostname is already $current."
+        return 0
+    }
+
+    hostnamectl set-hostname "$target" ||
+        die "Could not set the system hostname to $target."
+    success "System hostname changed from $current to $target."
+    warn "This changes the Linux host's system hostname. It does not rename DHCP clients or change network interfaces."
+}
+
+setup_interface() (
+    require_root setup-interface
+    require_systemd
+    [[ "$#" -eq 1 ]] || die "Usage: sudo enra setup interface <ethernet-interface>"
+    load_config
+    [[ "$NETWORK_MODE" == "routed" ]] ||
+        die "Adding an ENRA-managed Ethernet segment requires Routed mode."
+    local iface="$1" index
+    [[ "$iface" =~ ^[[:alnum:]_.:-]{1,15}$ ]] || die "Invalid Linux interface name: $iface"
+    ip link show dev "$iface" >/dev/null 2>&1 || die "Interface does not exist: $iface"
+    [[ -e "/sys/class/net/$iface/device" ]] || die "$iface is not a hardware-backed Ethernet interface."
+    [[ "$(cat "/sys/class/net/$iface/type" 2>/dev/null || echo 0)" == "1" ]] ||
+        die "$iface is not an Ethernet interface."
+    if iw dev 2>/dev/null | awk '$1 == "Interface" {print $2}' | grep -Fxq "$iface"; then
+        die "$iface is a Wi-Fi interface. Use the existing Wi-Fi setup instead."
+    fi
+    for ((index = 0; index < ${#SEGMENT_IFACES[@]}; index++)); do
+        if [[ "$iface" == "${SEGMENT_IFACES[$index]}" ]]; then
+            printf '%s is already configured as %s (%s).\n' "$iface" "${SEGMENT_NAMES[$index]}" "${SEGMENT_NETWORKS[$index]}"
+            return 0
+        fi
+    done
+
+    log "Adding $iface as a managed routed segment. Existing segments will be retained."
+    ENRA_FORCE_HOTPLUG=yes "$SELF_PATH" hotplug-add "$iface"
+    load_config
+    for ((index = 0; index < ${#SEGMENT_IFACES[@]}; index++)); do
+        if [[ "$iface" == "${SEGMENT_IFACES[$index]}" ]]; then
+            success "Added $iface as ${SEGMENT_NAMES[$index]}."
+            printf 'Gateway: %s/%s\nSubnet: %s\nDHCP: %s-%s\n' \
+                "${SEGMENT_GATEWAYS[$index]}" "${SEGMENT_PREFIXES[$index]}" \
+                "${SEGMENT_NETWORKS[$index]}" "${SEGMENT_DHCP_STARTS[$index]}" "${SEGMENT_DHCP_ENDS[$index]}"
+            return 0
+        fi
+    done
+    die "ENRA did not add $iface. Review the warnings above and run 'sudo enra logs'."
+)
+
+setup_segment() {
+    local action="${1:-help}"
+    shift || true
+    case "$action" in
+        add) setup_interface "$@" ;;
+        remove) remove_segment "$@" ;;
+        list)
+            require_root setup-segment-list
+            load_config
+            [[ "$NETWORK_MODE" == "routed" ]] || die "Routed segments are only available in Routed mode."
+            local i
+            for ((i = 0; i < ${#SEGMENT_IFACES[@]}; i++)); do
+                printf '%-16s %-12s %-18s %s\n' \
+                    "${SEGMENT_IFACES[$i]}" "${SEGMENT_NAMES[$i]}" \
+                    "${SEGMENT_GATEWAYS[$i]}" "${SEGMENT_NETWORKS[$i]}"
+            done
+            ;;
+        *)
+            printf 'Usage: sudo enra setup segment <add|remove|list> [interface]\n'
+            return 2
+            ;;
+    esac
+}
+
+save_firewall_config() {
+    local backup
+    backup="$(mktemp "$CONFIG_DIR/.enra-firewall.backup.XXXXXX")"
+    cp -a "$CONFIG_FILE" "$backup"
+    if ! save_main_config; then
+        cp -a "$backup" "$CONFIG_FILE"
+        rm -f "$backup"
+        die "Could not save ENRA firewall settings. Previous configuration restored."
+    fi
+    if systemctl is-active --quiet enra-network.service; then
+        if ! systemctl restart enra-network.service; then
+            warn "Firewall update failed. Restoring the previous policy."
+            cp -a "$backup" "$CONFIG_FILE"
+            load_config
+            systemctl restart enra-network.service ||
+                warn "Firewall rollback failed. Inspect 'sudo enra logs' and 'sudo nft list table inet enra'."
+            rm -f "$backup"
+            die "Firewall update failed. Previous configuration was restored where possible."
+        fi
+    fi
+    rm -f "$backup"
+}
+
+setup_firewall() {
+    require_root setup-firewall
+    require_systemd
+    load_config
+    [[ "$NETWORK_MODE" == "routed" ]] || die "Segment firewall controls require Routed mode."
+    local action="${1:-status}" first="${2:-}" second="${3:-}" pair tmp i found=no
+    local -a updated_pairs=()
+
+    case "$action" in
+        status)
+            printf 'Global inter-segment access: %s\n' "$ALLOW_INTER_SEGMENT_TRAFFIC"
+            if [[ "$ALLOW_INTER_SEGMENT_TRAFFIC" == "true" ]]; then
+                printf 'All routed segments can communicate with one another.\n'
+            elif (( ${#SEGMENT_ALLOW_PAIRS[@]} == 0 )); then
+                printf 'No inter-segment communication is allowed.\n'
+            else
+                printf 'Allowed bidirectional segment pairs:\n'
+                for pair in "${SEGMENT_ALLOW_PAIRS[@]}"; do printf '  %s\n' "$pair"; done
+            fi
+            ;;
+        allow|deny)
+            [[ "$#" -eq 3 ]] || die "Usage: sudo enra setup firewall $action <interface-a> <interface-b>"
+            [[ "$first" =~ ^[[:alnum:]_.:-]{1,15}$ && "$second" =~ ^[[:alnum:]_.:-]{1,15}$ ]] ||
+                die "Invalid interface name."
+            [[ "$first" != "$second" ]] || die "Choose two different segments."
+            for iface in "$first" "$second"; do
+                found=no
+                for configured in "${SEGMENT_IFACES[@]}"; do
+                    [[ "$configured" != "$iface" ]] || found=yes
+                done
+                [[ "$found" == "yes" ]] || die "$iface is not a configured ENRA segment."
+            done
+            if [[ "$first" > "$second" ]]; then tmp="$first"; first="$second"; second="$tmp"; fi
+            pair="$first|$second"
+            if [[ "$action" == "allow" ]]; then
+                ALLOW_INTER_SEGMENT_TRAFFIC=false
+                found=no
+                for existing in "${SEGMENT_ALLOW_PAIRS[@]}"; do
+                    [[ "$existing" != "$pair" ]] || found=yes
+                done
+                [[ "$found" == "yes" ]] || SEGMENT_ALLOW_PAIRS+=("$pair")
+                save_firewall_config
+                success "Allowed bidirectional traffic between $first and $second."
+            else
+                [[ "$ALLOW_INTER_SEGMENT_TRAFFIC" != "true" ]] ||
+                    die "Global allow-all is active. Run 'sudo enra setup firewall restrict' first."
+                for existing in "${SEGMENT_ALLOW_PAIRS[@]}"; do
+                    [[ "$existing" == "$pair" ]] || updated_pairs+=("$existing")
+                done
+                SEGMENT_ALLOW_PAIRS=("${updated_pairs[@]}")
+                save_firewall_config
+                success "Removed the allow rule between $first and $second."
+            fi
+            ;;
+        allow-all)
+            ALLOW_INTER_SEGMENT_TRAFFIC=true
+            save_firewall_config
+            success "All routed segments can now communicate with each other."
+            ;;
+        restrict)
+            ALLOW_INTER_SEGMENT_TRAFFIC=false
+            save_firewall_config
+            success "Allow-list mode enabled. Only explicitly allowed segment pairs can communicate."
+            ;;
+        isolate)
+            ALLOW_INTER_SEGMENT_TRAFFIC=false
+            SEGMENT_ALLOW_PAIRS=()
+            save_firewall_config
+            success "All routed segments are isolated from one another."
+            ;;
+        *)
+            printf 'Usage:\n'
+            printf '  sudo enra setup firewall status\n'
+            printf '  sudo enra setup firewall allow <interface-a> <interface-b>\n'
+            printf '  sudo enra setup firewall deny <interface-a> <interface-b>\n'
+            printf '  sudo enra setup firewall restrict|allow-all|isolate\n'
+            return 2
+            ;;
+    esac
+}
+
+setup_wifi() {
+    require_root setup-wifi
+    require_systemd
+    load_config
+    configure_radio
+    configure_security
+    write_configuration
+    systemctl restart enra-ap.service ||
+        die "Could not restart the ENRA access point. Inspect 'sudo enra logs'."
+    wait_for_ap_mode "$WIFI_IF" ||
+        die "hostapd did not return $WIFI_IF to AP mode. Inspect 'sudo enra logs'."
+    success "Wi-Fi settings updated. Network segments and their IP ranges were left unchanged."
+}
+
+setup_dns() {
+    require_root setup-dns
+    require_systemd
+    load_config
+    [[ "$NETWORK_MODE" == "routed" ]] || die "DNS settings for routed clients require Routed mode."
+    local server="${1:-}"
+    if [[ -z "$server" ]]; then
+        read -r -p "Upstream DNS server [$DNS_UPSTREAM]: " server
+        server="${server:-$DNS_UPSTREAM}"
+    fi
+    python3 -c 'import ipaddress,sys; ipaddress.IPv4Address(sys.argv[1])' "$server" >/dev/null 2>&1 ||
+        die "Enter a valid IPv4 DNS server address."
+    local config_backup dns_backup
+    config_backup="$(mktemp "$CONFIG_DIR/.enra-dns.backup.XXXXXX")"
+    dns_backup="$(mktemp "$CONFIG_DIR/.dnsmasq.backup.XXXXXX")"
+    cp -a "$CONFIG_FILE" "$config_backup"
+    cp -a "$DNSMASQ_FILE" "$dns_backup"
+    DNS_UPSTREAM="$server"
+    if ! save_main_config || ! write_dnsmasq_config || ! systemctl restart enra-dnsmasq.service; then
+        cp -a "$config_backup" "$CONFIG_FILE"
+        cp -a "$dns_backup" "$DNSMASQ_FILE"
+        systemctl restart enra-dnsmasq.service >/dev/null 2>&1 || true
+        rm -f "$config_backup" "$dns_backup"
+        die "DNS update failed. Previous configuration was restored."
+    fi
+    rm -f "$config_backup" "$dns_backup"
+    success "ENRA upstream DNS changed to $server. Network segments were left unchanged."
+}
+
+setup() {
+    local action="${1:-full}"
+    shift || true
+    case "$action" in
+        full|wizard) setup_full ;;
+        hostname) setup_hostname "$@" ;;
+        interface) setup_interface "$@" ;;
+        segment) setup_segment "$@" ;;
+        firewall) setup_firewall "$@" ;;
+        wifi) setup_wifi ;;
+        dns) setup_dns "$@" ;;
+        *)
+            if [[ "$#" -eq 0 ]] && ip link show dev "$action" >/dev/null 2>&1; then
+                setup_interface "$action"
+            else
+                printf 'Unknown setup target: %s\n' "$action" >&2
+                printf 'Use: sudo enra setup [full|hostname|interface|segment|firewall|wifi|dns]\n' >&2
+                return 2
+            fi
+            ;;
+    esac
+}
+
 usage() {
     cat <<'EOF'
 ENRA - espress0's Network Routing Architecture
