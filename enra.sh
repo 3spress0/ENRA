@@ -195,8 +195,8 @@ check_ap_mode() {
         die "$iface does not advertise AP mode. Use a compatible Wi-Fi adapter and driver."
 
     current_type="$(iw dev "$iface" info 2>/dev/null | awk '$1 == "type" {print tolower($2); exit}')"
-    [[ "$current_type" == "managed" ]] ||
-        die "$iface is currently in '$current_type' mode. ENRA expects an unused managed Wi-Fi interface before starting hostapd."
+    [[ "$current_type" == "managed" || "$current_type" == "ap" ]] ||
+        die "$iface is currently in '$current_type' mode. ENRA expects an unused managed or AP-mode Wi-Fi interface before starting hostapd."
 
     if iw dev "$iface" link 2>/dev/null | grep -q '^Connected to '; then
         die "$iface is currently connected to another Wi-Fi network. Disconnect it before using it as an ENRA access point."
@@ -214,6 +214,15 @@ check_ap_mode() {
     if ! ip link set dev "$iface" down; then
         rm -f "$error_file"
         die "Could not bring $iface down for the AP-mode compatibility check."
+    fi
+
+    if [[ "$current_type" == "ap" ]] && ! iw dev "$iface" set type managed 2>"$error_file"; then
+        error_output="$(cat "$error_file")"
+        if [[ "$was_up" == "yes" ]]; then
+            ip link set dev "$iface" up >/dev/null 2>&1 || true
+        fi
+        rm -f "$error_file"
+        die "The previous AP process left $iface in AP mode and the driver could not reset it to managed mode. Kernel response: ${error_output:-no details returned}."
     fi
 
     if ! iw dev "$iface" set type __ap 2>"$error_file"; then
@@ -1379,6 +1388,7 @@ setup() {
     log "Starting ENRA network service..."
     systemctl restart enra-network.service || die "Network setup failed. Check journalctl -u enra-network.service."
     log "Starting ENRA access point service..."
+    systemctl reset-failed enra-ap.service 2>/dev/null || true
     systemctl restart enra-ap.service || {
         journalctl -u enra-ap.service -n 60 --no-pager || true
         die "ENRA could not start hostapd. The AP-mode compatibility test or the driver startup failed."
@@ -1822,7 +1832,7 @@ reconcile() (
     elif ! systemctl is-active --quiet enra-ap.service; then
         if systemctl is-failed --quiet enra-ap.service; then
             rm -f /run/enra/wifi-ready
-            warn "ENRA access point is in a failed state. Automatic retries are paused to prevent a restart loop. Fix the driver/interface issue, then run 'sudo systemctl reset-failed enra-ap.service' and 'sudo enra start'."
+            warn "ENRA access point is in a failed state. Automatic retries are paused to prevent a restart loop. Fix the driver/interface issue, then run 'sudo enra start' to retry manually."
             return 0
         fi
         systemctl start enra-ap.service || {
@@ -2318,6 +2328,7 @@ start() {
     load_config
     install_services
     systemctl daemon-reload
+    systemctl reset-failed enra-ap.service 2>/dev/null || true
     udevadm control --reload-rules 2>/dev/null || true
     systemctl start enra-devices.service
     systemctl start enra-link-monitor.service
