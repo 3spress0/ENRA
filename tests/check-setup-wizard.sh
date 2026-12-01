@@ -37,6 +37,7 @@ require_rule "$ENRA_SCRIPT" "Routed mode retains custom DNS resolver configurati
 require_rule "$ENRA_SCRIPT" "Custom DNS is validated before subnet fallback" 'IPv4 DNS server address, for example 1.1.1.1.'
 require_rule "$ENRA_SCRIPT" "WPA2/WPA3 compatibility mode is the wizard default" 'Select security [3]: '
 require_rule "$ENRA_SCRIPT" "Routed mode is the recommended setup default" 'read -r -p "Select a mode [2]: " answer'
+require_rule "$ENRA_SCRIPT" "Existing SSID remains the setup wizard default" 'ssid_default="${SSID:-ENRA Wi-Fi}"'
 require_rule "$ENRA_SCRIPT" "Existing bridge mode is tracked during setup migration" 'PREVIOUS_NETWORK_MODE="$NETWORK_MODE"'
 require_rule "$ENRA_SCRIPT" "Bridge-to-routed migration is applied before saving the new configuration" 'release_previous_bridge_for_routed_mode'
 require_rule "$ENRA_SCRIPT" "Previous bridge port can be reused as a routed segment" 'previous_bridge_port=yes'
