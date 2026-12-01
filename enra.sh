@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-readonly ENRA_VERSION="0.9.0"
+readonly ENRA_VERSION="0.9.1"
 readonly CONFIG_DIR="/etc/enra"
 readonly CONFIG_FILE="$CONFIG_DIR/enra.conf"
 readonly HOSTAPD_FILE="$CONFIG_DIR/hostapd.conf"
@@ -1548,7 +1548,11 @@ hotplug_add() (
         esac
     fi
     if [[ "$iface" == "$WIFI_IF" || "$iface" == "$UPLINK_IF" ]]; then
-        die "$iface is already assigned as a core ENRA interface."
+        if [[ "$force" == "yes" ]]; then
+            die "$iface is already assigned as a core ENRA interface."
+        fi
+        log "Skipping core ENRA interface: $iface"
+        return 0
     fi
     if [[ "$NETWORK_MODE" != "routed" ]]; then
         log "Automatic NIC integration is only enabled in routed mode. Bridge mode remains unchanged."
