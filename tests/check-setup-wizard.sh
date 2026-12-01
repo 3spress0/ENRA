@@ -51,7 +51,7 @@ require_rule "$ENRA_SCRIPT" "Wi-Fi settings can be changed without rebuilding ne
 require_rule "$ENRA_SCRIPT" "DNS settings can be changed independently" 'dns) setup_dns "$@" ;;'
 require_rule "$ENRA_SCRIPT" "DHCP reservations are exposed as a modular setup action" 'dhcp) setup_dhcp "$@" ;;'
 require_rule "$ENRA_SCRIPT" "DHCP reservations are persisted in the main configuration" 'write_config_array DHCP_RESERVATIONS "${DHCP_RESERVATIONS[@]}"'
-require_rule "$ENRA_SCRIPT" "DHCP reservations are written to dnsmasq configuration" 'printf \'dhcp-host=%s,%s,%s,infinite\\n\''
+require_rule "$ENRA_SCRIPT" "DHCP reservations are written to dnsmasq configuration" "dhcp-host=%s,%s,%s,infinite"
 require_rule "$ENRA_SCRIPT" "Device inventory combines DHCP leases and neighbour state" 'ip neigh show dev "$iface"'
 require_rule "$ENRA_SCRIPT" "Friendly help aliases are available" 'help|-h|--help) usage ;;'
 require_rule "$ENRA_SCRIPT" "Doctor command runs validation" 'doctor) validate ;;'
