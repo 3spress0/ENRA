@@ -16,7 +16,7 @@
 ```
 
 **espress0's Network Routing Architecture**  
-`Version 0.8.4` | Linux network infrastructure
+`Version 0.9.0` | Linux network infrastructure
 
 ENRA turns a compatible Linux computer into a configurable Wi-Fi access point and network router. It discovers network adapters, guides you through setup, configures the required services and keeps the access point running when a cable or adapter is temporarily disconnected.
 
@@ -121,7 +121,7 @@ ENRA creates a separate IPv4 subnet for Wi-Fi. Additional dedicated Ethernet ada
 
 The Wi-Fi segment defaults to `10.42.0.1/24`, with DHCP addresses `10.42.0.50-10.42.0.200`. Additional wired segments receive separate subnets. Setup checks for conflicts and selects an available network when a suggested default is already in use.
 
-By default, routed segments can access the upstream network but cannot initiate connections to other ENRA segments. The firewall accepts upstream return traffic for connections initiated by a segment, blocks new connections from the upstream side and checks that each segment uses its assigned IPv4 source range. Inter-segment routing can be enabled by setting `ALLOW_INTER_SEGMENT_TRAFFIC=true` in `/etc/enra/enra.conf`.
+By default, routed segments can access the upstream network but cannot initiate connections to other ENRA segments. The firewall accepts upstream return traffic for connections initiated by a segment, blocks new connections from the upstream side and checks that each segment uses its assigned IPv4 source range. You can allow all segments to communicate or add bidirectional allow rules for selected pairs, without opening access to every other segment.
 
 IPv6 forwarding through routed ENRA segments is blocked. ENRA does not currently provide IPv6 routing, DHCPv6 or router advertisements.
 
@@ -164,7 +164,7 @@ The installer places the `enra` command and updater in `/usr/local/sbin`.
 
 | Command | Purpose |
 |---|---|
-| `sudo enra setup` | Run the interactive setup wizard. |
+| `sudo enra setup` | Run the full interactive setup wizard. |
 | `sudo enra status` | Show ENRA configuration and service health. |
 | `sudo enra /validate` | Check configuration, interfaces, firewall and services. |
 | `sudo enra preflight` | Check whether required Wi-Fi hardware is available. |
@@ -185,6 +185,30 @@ Lifecycle commands:
 | `sudo enra uninstall` | Ask for confirmation, then remove ENRA services, configuration and installed commands. |
 
 A separately installed Wi-Fi DKMS driver is not removed by `sudo enra uninstall`.
+
+### Modular setup
+
+The full wizard is intended for first-time setup or a complete network redesign. For routine changes, use a focused setup command. These commands preserve unrelated network settings and only restart the service affected by the change.
+
+| Command | Effect |
+|---|---|
+| `sudo enra setup hostname [name]` | Change the Linux host's system hostname. Without a name, ENRA prompts for one. |
+| `sudo enra setup interface ens34` | Add one existing Ethernet adapter as a new routed segment without rerunning the full wizard. |
+| `sudo enra setup ens34` | Shortcut for adding that Ethernet adapter as a routed segment. |
+| `sudo enra setup segment list` | List configured routed segments and their gateways/subnets. |
+| `sudo enra setup segment remove ens34` | Remove one routed segment and its related pair firewall rules. |
+| `sudo enra setup firewall status` | Show the current inter-segment policy. |
+| `sudo enra setup firewall allow ens38 ens34` | Allow bidirectional communication between only those two segments. |
+| `sudo enra setup firewall deny ens38 ens34` | Remove that pair allow rule. |
+| `sudo enra setup firewall restrict` | Use the explicit pair allow-list; all unlisted pairs stay isolated. |
+| `sudo enra setup firewall allow-all` | Allow communication between every routed segment. |
+| `sudo enra setup firewall isolate` | Remove all pair rules and isolate all routed segments. |
+| `sudo enra setup wifi` | Reconfigure Wi-Fi radio, security, SSID and password without changing segment subnets. |
+| `sudo enra setup dns [IPv4]` | Change the upstream DNS resolver for routed clients. |
+
+Pair firewall rules are bidirectional. For example, `sudo enra setup firewall allow ens38 ens34` allows the Windows host segment and the Raspberry Pi segment to initiate connections to each other, while keeping the Wi-Fi segment and any other routed segments isolated. Use `sudo enra setup firewall status` to inspect the effective configuration.
+
+Adding an interface is refused when it already has a global IP address, a default route, a bridge/master assignment, or an ifupdown configuration. This prevents ENRA from silently taking over an interface that is already doing something else. `setup hostname` changes the Linux gateway's hostname, not the hostnames of devices connected to ENRA.
 
 ## Diagnostics
 
