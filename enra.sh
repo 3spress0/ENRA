@@ -2120,7 +2120,7 @@ devices() {
     local -A device_macs=() device_hosts=() device_states=() device_ifaces=()
     now="$(date +%s)"
     if [[ -r "$DNSMASQ_LEASE_FILE" ]]; then
-        while read -r expiry lease_mac lease_ip lease_host lease_client; do
+        while read -r expiry lease_mac lease_ip lease_host _; do
             [[ -n "${lease_ip:-}" ]] || continue
             [[ "$expiry" == "0" || "$expiry" -gt "$now" ]] || continue
             device_macs["$lease_ip"]="$lease_mac"
@@ -3073,7 +3073,7 @@ setup() {
                 setup_interface "$action"
             else
                 printf 'Unknown setup target: %s\n' "$action" >&2
-                printf 'Use: sudo enra setup [full|hostname|interface|segment|firewall|wifi|dns]\n' >&2
+                printf 'Use: sudo enra setup [full|hostname|interface|segment|firewall|wifi|dns|dhcp]\n' >&2
                 return 2
             fi
             ;;
