@@ -2931,7 +2931,14 @@ usage() {
 ENRA - espress0's Network Routing Architecture
 
 Usage:
-  sudo enra setup       Interactive installation and configuration
+  sudo enra setup                         Run the full interactive setup wizard
+  sudo enra setup hostname [name]         Change the Linux host hostname
+  sudo enra setup interface <iface>       Add one Ethernet interface as a routed segment
+  sudo enra setup <iface>                 Shortcut for adding a routed Ethernet segment
+  sudo enra setup segment <add|remove|list> [iface]
+  sudo enra setup firewall <action>       Manage inter-segment access rules
+  sudo enra setup wifi                    Reconfigure Wi-Fi without changing segments
+  sudo enra setup dns [IPv4]              Change the DNS resolver for routed clients
   sudo enra status      Show configuration and service health
   sudo enra /validate   Check configuration, interfaces, firewall and services
   sudo enra preflight   Check whether required interfaces are available
