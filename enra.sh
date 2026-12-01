@@ -56,6 +56,9 @@ load_config() {
     source "$CONFIG_FILE"
     WIFI_MAC="${WIFI_MAC:-}"
     UPLINK_MAC="${UPLINK_MAC:-}"
+    if [[ -z "${BRIDGE_ADDRESSES+x}" ]]; then
+        BRIDGE_ADDRESSES=()
+    fi
     AUTO_DISCOVER_WIFI="${AUTO_DISCOVER_WIFI:-true}"
     case "${AUTO_DISCOVER_WIFI,,}" in
         true|yes|1|on) AUTO_DISCOVER_WIFI=true ;;
@@ -639,15 +642,58 @@ choose_interface() {
 }
 
 
+capture_bridge_addresses() {
+    local iface="$1" line address
+    BRIDGE_ADDRESSES=()
+
+    while IFS= read -r line; do
+        [[ -n "$line" ]] || continue
+        if grep -Eq '(^|[[:space:]])dynamic([[:space:]]|$)' <<< "$line"; then
+            die "$iface has a dynamically assigned global IP address. ENRA cannot safely persist a DHCP/SLAAC lease on the bridge. Configure a static address or use Routed mode."
+        fi
+        address="$(awk '{for (i = 1; i <= NF; i++) if ($i == "inet" || $i == "inet6") {print $(i + 1); exit}}' <<< "$line")"
+        [[ -n "$address" ]] && BRIDGE_ADDRESSES+=("$address")
+    done < <(ip -o address show dev "$iface" scope global 2>/dev/null)
+}
+
+move_global_addresses() {
+    local source="$1" target="$2" family address
+
+    for family in -4 -6; do
+        while IFS= read -r address; do
+            [[ -n "$address" ]] || continue
+            if ! ip "$family" -o address show dev "$target" scope global 2>/dev/null |
+                awk '{print $4}' | grep -Fxq "$address"; then
+                ip "$family" address add "$address" dev "$target" || return 1
+            fi
+            ip "$family" address del "$address" dev "$source" || return 1
+        done < <(ip "$family" -o address show dev "$source" scope global 2>/dev/null | awk '{print $4}')
+    done
+}
+
+apply_saved_bridge_addresses() {
+    local address family
+    for address in "${BRIDGE_ADDRESSES[@]}"; do
+        [[ -n "$address" ]] || continue
+        if [[ "$address" == *:* ]]; then
+            family="-6"
+        else
+            family="-4"
+        fi
+        ip "$family" address replace "$address" dev "$BRIDGE_IF" || return 1
+    done
+}
+
 validate_bridge_port() {
     local iface="$1"
     [[ ! -L "/sys/class/net/$iface/master" ]] || die "$iface is already attached to a bridge/master."
-    if ip -o address show dev "$iface" scope global | grep -q .; then
-        die "$iface has a global IP address. A bridge port must not retain its own L3 address."
-    fi
     if grep -RqsE "^[[:space:]]*(auto|allow-hotplug|iface)[[:space:]]+$iface([[:space:]]|$)" \
         /etc/network/interfaces /etc/network/interfaces.d 2>/dev/null; then
         die "$iface is configured by ifupdown. Remove that stanza before assigning it to ENRA."
+    fi
+    capture_bridge_addresses "$iface"
+    if (("${#BRIDGE_ADDRESSES[@]}" > 0)); then
+        log "Existing static addresses on $iface will be moved to $BRIDGE_IF: ${BRIDGE_ADDRESSES[*]}"
     fi
 }
 
@@ -928,7 +974,9 @@ save_main_config() {
         printf 'AUTO_UP_INTERFACES=%q\nAUTO_UP_EXCLUDE=%q\nAUTO_ADD_INTERFACES=%q\n' \
             "${AUTO_UP_INTERFACES:-true}" "${AUTO_UP_EXCLUDE:-}" "${AUTO_ADD_INTERFACES:-true}"
         printf 'ALLOW_INTER_SEGMENT_TRAFFIC=%q\n' "${ALLOW_INTER_SEGMENT_TRAFFIC:-false}"
-        if [[ "$NETWORK_MODE" == "routed" ]]; then
+        if [[ "$NETWORK_MODE" == "bridge" ]]; then
+            write_config_array BRIDGE_ADDRESSES "${BRIDGE_ADDRESSES[@]}"
+        elif [[ "$NETWORK_MODE" == "routed" ]]; then
             write_config_array SEGMENT_IFACES "${SEGMENT_IFACES[@]}"
             write_config_array SEGMENT_MACS "${SEGMENT_MACS[@]}"
             write_config_array SEGMENT_NAMES "${SEGMENT_NAMES[@]}"
@@ -1760,6 +1808,12 @@ network_up() {
             warn "Bridge Ethernet uplink $UPLINK_IF is absent. Keeping the Wi-Fi access point and bridge running without its wired backhaul."
         fi
         ip link set dev "$BRIDGE_IF" up
+        if ip link show dev "$UPLINK_IF" >/dev/null 2>&1; then
+            move_global_addresses "$UPLINK_IF" "$BRIDGE_IF" ||
+                die "Could not move the uplink IP addresses from $UPLINK_IF to $BRIDGE_IF."
+        fi
+        apply_saved_bridge_addresses ||
+            die "Could not restore the saved IP addresses on $BRIDGE_IF."
         return 0
     fi
 
@@ -1827,6 +1881,10 @@ network_down() {
             ip link set dev "$UPLINK_IF" nomaster || true
         fi
         if [[ -d "/sys/class/net/$BRIDGE_IF/bridge" ]]; then
+            if ip link show dev "$UPLINK_IF" >/dev/null 2>&1; then
+                move_global_addresses "$BRIDGE_IF" "$UPLINK_IF" ||
+                    warn "Could not restore all bridge IP addresses to $UPLINK_IF while stopping ENRA."
+            fi
             ip link set dev "$BRIDGE_IF" down || true
             ip link delete dev "$BRIDGE_IF" type bridge || true
         fi
