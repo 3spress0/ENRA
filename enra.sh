@@ -2792,7 +2792,7 @@ setup_firewall() {
             printf 'Global inter-segment access: %s\\n' "$ALLOW_INTER_SEGMENT_TRAFFIC"
             if [[ "$ALLOW_INTER_SEGMENT_TRAFFIC" == "true" ]]; then
                 printf 'All routed segments can communicate with one another.\\n'
-            elif (( ${#SEGMENT_ALLOW_PAIRS[@] == 0 )); then
+            elif (( ${#SEGMENT_ALLOW_PAIRS[@]} == 0 )); then
                 printf 'No inter-segment communication is allowed.\\n'
             else
                 printf 'Allowed bidirectional segment pairs:\\n'
