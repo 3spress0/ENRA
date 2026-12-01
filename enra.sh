@@ -1904,8 +1904,9 @@ network_up() {
         return 0
     fi
 
-    local i iface segment_if_set="" segment_network_set="" separator=""
-    local anti_spoof_rules="" anti_spoof_separator="" inter_segment_rule=""
+    local i j iface segment_if_set="" segment_network_set="" separator=""
+    local anti_spoof_rules="" anti_spoof_separator="" inter_segment_rule="" inter_segment_separator=""
+    local pair from_iface to_iface from_index to_index
     for ((i = 0; i < ${#SEGMENT_IFACES[@]}; i++)); do
         iface="${SEGMENT_IFACES[$i]}"
         if [[ ! -d "/sys/class/net/$iface" ]]; then
@@ -1923,6 +1924,27 @@ network_up() {
 
     if [[ "$ALLOW_INTER_SEGMENT_TRAFFIC" == "true" ]]; then
         inter_segment_rule="iifname { $segment_if_set } oifname { $segment_if_set } meta nfproto ipv4 accept"
+    else
+        for pair in "${SEGMENT_ALLOW_PAIRS[@]}"; do
+            IFS='|' read -r from_iface to_iface <<< "$pair"
+            from_index=-1
+            to_index=-1
+            for ((j = 0; j < ${#SEGMENT_IFACES[@]}; j++)); do
+                [[ "${SEGMENT_IFACES[$j]}" != "$from_iface" ]] || from_index="$j"
+                [[ "${SEGMENT_IFACES[$j]}" != "$to_iface" ]] || to_index="$j"
+            done
+            if (( from_index < 0 || to_index < 0 )) ||
+               [[ ! "$from_iface" =~ ^[[:alnum:]_.:-]{1,15}$ ]] ||
+               [[ ! "$to_iface" =~ ^[[:alnum:]_.:-]{1,15}$ ]] ||
+               [[ "$from_iface" == "$to_iface" ]]; then
+                warn "Skipping invalid or stale inter-segment rule: $pair"
+                continue
+            fi
+            inter_segment_rule+="${inter_segment_separator}iifname \\"$from_iface\\" oifname \\"$to_iface\\" meta nfproto ipv4 ip saddr ${SEGMENT_NETWORKS[$from_index]} ip daddr ${SEGMENT_NETWORKS[$to_index]} accept"
+            inter_segment_separator=$'\n        '
+            inter_segment_rule+="${inter_segment_separator}iifname \\"$to_iface\\" oifname \\"$from_iface\\" meta nfproto ipv4 ip saddr ${SEGMENT_NETWORKS[$to_index]} ip daddr ${SEGMENT_NETWORKS[$from_index]} accept"
+            inter_segment_separator=$'\n        '
+        done
     fi
 
     install -d -m 700 /run/enra
