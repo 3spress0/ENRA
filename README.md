@@ -16,7 +16,7 @@
 ```
 
 **espress0's Network Routing Architecture**  
-`Version 0.8.1` | Linux network infrastructure
+`Version 0.8.2` | Linux network infrastructure
 
 ENRA turns a compatible Linux computer into a configurable Wi-Fi access point and network router. It discovers network adapters, guides you through setup, configures the required services and keeps the access point running when a cable or adapter is temporarily disconnected.
 
@@ -150,7 +150,7 @@ In routed mode, ENRA can automatically add eligible dedicated Ethernet adapters 
 
 ## Driver handling
 
-ENRA uses the driver already provided by Linux when it exposes a usable wireless interface. It does not replace a working driver.
+ENRA uses the driver already provided by Linux when it exposes a usable wireless interface. It does not replace a working driver. Before hostapd starts, ENRA actively tests whether the selected interface can switch from managed mode to AP mode and back. Advertising AP support in `iw phy` is not treated as sufficient proof. The test stops early with the kernel error when another wireless service owns the interface or the driver cannot perform the switch. The hostapd service is rate-limited to prevent an endless restart loop, and ENRA verifies that the interface and service actually reached AP mode before reporting startup success.
 
 For USB ID `0bda:0811`, when no wireless interface is available, setup can attempt the in-kernel `rtw88_8821au` driver and offer a targeted RTL8821AU DKMS fallback. This is a specific recovery path, not a universal driver installer. For other adapters, install the correct driver and firmware through your distribution, verify that the adapter appears with `iw dev`, then run `sudo enra setup` again.
 
