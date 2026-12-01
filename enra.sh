@@ -1795,6 +1795,11 @@ network_up() {
         ip link show dev "$WIFI_IF" >/dev/null 2>&1 || die "Wireless interface not found: $WIFI_IF"
         ip link set dev "$WIFI_IF" up
         [[ -d "/sys/class/net/$BRIDGE_IF/bridge" ]] || ip link add name "$BRIDGE_IF" type bridge stp_state 0
+        if ip link show dev "$UPLINK_IF" >/dev/null 2>&1 && [[ -L "/sys/class/net/$UPLINK_IF/master" ]]; then
+            local master
+            master="$(basename "$(readlink -f "/sys/class/net/$UPLINK_IF/master")")"
+            [[ "$master" == "$BRIDGE_IF" ]] || die "$UPLINK_IF is already attached to $master."
+        fi
         ip link set dev "$BRIDGE_IF" up
         if ip link show dev "$UPLINK_IF" >/dev/null 2>&1; then
             move_global_addresses "$UPLINK_IF" "$BRIDGE_IF" ||
@@ -1805,13 +1810,8 @@ network_up() {
         apply_saved_bridge_addresses ||
             die "Could not restore the saved IP addresses on $BRIDGE_IF."
         if ip link show dev "$UPLINK_IF" >/dev/null 2>&1; then
-            if [[ -L "/sys/class/net/$UPLINK_IF/master" ]]; then
-                local master
-                master="$(basename "$(readlink -f "/sys/class/net/$UPLINK_IF/master")")"
-                [[ "$master" == "$BRIDGE_IF" ]] || die "$UPLINK_IF is already attached to $master."
-            else
+            [[ -L "/sys/class/net/$UPLINK_IF/master" ]] ||
                 ip link set dev "$UPLINK_IF" master "$BRIDGE_IF"
-            fi
             ip link set dev "$UPLINK_IF" up
         fi
         return 0
