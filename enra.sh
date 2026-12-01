@@ -2116,8 +2116,8 @@ devices() {
     [[ -f "$CONFIG_FILE" ]] || die "ENRA is not configured. Run: sudo enra setup"
     load_config
     [[ "$NETWORK_MODE" == "routed" ]] || die "Device inventory is currently available in Routed mode."
-    local now iface line ip_addr mac state expiry lease_mac lease_ip lease_host lease_client
-    local -A device_macs=() device_hosts=() device_states=() device_ifaces=() device_expiry=()
+    local now iface ip_addr mac state expiry lease_mac lease_ip lease_host lease_client
+    local -A device_macs=() device_hosts=() device_states=() device_ifaces=()
     now="$(date +%s)"
     if [[ -r "$DNSMASQ_LEASE_FILE" ]]; then
         while read -r expiry lease_mac lease_ip lease_host lease_client; do
@@ -2125,7 +2125,8 @@ devices() {
             [[ "$expiry" == "0" || "$expiry" -gt "$now" ]] || continue
             device_macs["$lease_ip"]="$lease_mac"
             device_hosts["$lease_ip"]="${lease_host:-(unknown)}"
-            device_expiry["$lease_ip"]="$expiry"
+            device_ifaces["$lease_ip"]="$(ip -4 route get "$lease_ip" 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i=="dev") {print $(i+1); exit}}')"
+            device_ifaces["$lease_ip"]="${device_ifaces[$lease_ip]:-unknown}"
         done < "$DNSMASQ_LEASE_FILE"
     fi
     for iface in "${SEGMENT_IFACES[@]}"; do
