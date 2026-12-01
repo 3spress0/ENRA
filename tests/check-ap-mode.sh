@@ -111,9 +111,14 @@ printf '[PASS] AP-mode probe switches to AP and restores the original interface 
 printf 'managed\n' > "$ENRA_TEST_MODE"
 : > "$ENRA_TEST_CALLS"
 set +e
-output="$(ENRA_TEST_AP_FAIL=yes bash -c 'source "$1"; check_ap_mode wlan0' _ "$tmp_dir/helpers.sh" 2>&1)"
+(
+    export ENRA_TEST_AP_FAIL=yes
+    source "$tmp_dir/helpers.sh"
+    check_ap_mode wlan0
+) > "$tmp_dir/failure.out" 2>&1
 status=$?
 set -e
+output="$(cat "$tmp_dir/failure.out")"
 if (( status == 0 )) || ! grep -q 'Device or resource busy' <<< "$output"; then
     printf '[FAIL] AP-mode probe did not report the kernel's driver error.\n' >&2
     printf '%s\n' "$output" >&2
@@ -130,9 +135,14 @@ printf '[PASS] Failed AP-mode probe reports the kernel error and restores the in
 printf 'managed\n' > "$ENRA_TEST_MODE"
 : > "$ENRA_TEST_CALLS"
 set +e
-output="$(ENRA_TEST_CONNECTED=yes bash -c 'source "$1"; check_ap_mode wlan0' _ "$tmp_dir/helpers.sh" 2>&1)"
+(
+    export ENRA_TEST_CONNECTED=yes
+    source "$tmp_dir/helpers.sh"
+    check_ap_mode wlan0
+) > "$tmp_dir/connected.out" 2>&1
 status=$?
 set -e
+output="$(cat "$tmp_dir/connected.out")"
 if (( status == 0 )) || ! grep -q 'currently connected to another Wi-Fi network' <<< "$output"; then
     printf '[FAIL] AP-mode probe did not reject an associated Wi-Fi interface.\n' >&2
     printf '%s\n' "$output" >&2
