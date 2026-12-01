@@ -3065,7 +3065,8 @@ setup() {
         segment) setup_segment "$@" ;;
         firewall) setup_firewall "$@" ;;
         wifi) setup_wifi ;;
-        dns) setup_dns "$@" ;;\n        dhcp) setup_dhcp "$@" ;;
+        dns) setup_dns "$@" ;;
+        dhcp) setup_dhcp "$@" ;;
         *)
             if [[ "$#" -eq 0 ]] && ip link show dev "$action" >/dev/null 2>&1; then
                 setup_interface "$action"
