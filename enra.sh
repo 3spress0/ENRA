@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-readonly ENRA_VERSION="0.8.4"
+readonly ENRA_VERSION="0.9.0"
 readonly CONFIG_DIR="/etc/enra"
 readonly CONFIG_FILE="$CONFIG_DIR/enra.conf"
 readonly HOSTAPD_FILE="$CONFIG_DIR/hostapd.conf"
 readonly DNSMASQ_FILE="$CONFIG_DIR/dnsmasq.conf"
+readonly DNSMASQ_LEASE_FILE="/var/lib/enra/dnsmasq.leases"
 readonly BRIDGE_IF="br-enra"
 readonly INSTALLED_SCRIPT="/usr/local/sbin/enra"
 readonly UPDATE_SCRIPT="/usr/local/sbin/enra-update"
@@ -74,6 +75,12 @@ load_config() {
         false|no|0|off) ALLOW_INTER_SEGMENT_TRAFFIC=false ;;
         *) die "ALLOW_INTER_SEGMENT_TRAFFIC must be true or false." ;;
     esac
+    if [[ -z "${SEGMENT_ALLOW_PAIRS+x}" ]]; then
+        SEGMENT_ALLOW_PAIRS=()
+    fi
+    if [[ -z "${DHCP_RESERVATIONS+x}" ]]; then
+        DHCP_RESERVATIONS=()
+    fi
 
     # Migrate existing single-Wi-Fi routed configurations in memory.
     if [[ "$NETWORK_MODE" == "routed" && -z "${SEGMENT_IFACES+x}" ]]; then
@@ -1027,6 +1034,8 @@ save_main_config() {
         printf 'AUTO_UP_INTERFACES=%q\nAUTO_UP_EXCLUDE=%q\nAUTO_ADD_INTERFACES=%q\n' \
             "${AUTO_UP_INTERFACES:-true}" "${AUTO_UP_EXCLUDE:-}" "${AUTO_ADD_INTERFACES:-true}"
         printf 'ALLOW_INTER_SEGMENT_TRAFFIC=%q\n' "${ALLOW_INTER_SEGMENT_TRAFFIC:-false}"
+        write_config_array SEGMENT_ALLOW_PAIRS "${SEGMENT_ALLOW_PAIRS[@]}"
+        write_config_array DHCP_RESERVATIONS "${DHCP_RESERVATIONS[@]}"
         if [[ "$NETWORK_MODE" == "bridge" ]]; then
             write_config_array BRIDGE_ADDRESSES "${BRIDGE_ADDRESSES[@]}"
         elif [[ "$NETWORK_MODE" == "routed" ]]; then
