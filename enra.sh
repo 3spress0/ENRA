@@ -2470,7 +2470,7 @@ remove_segment() {
 
     local iface="$1" index=-1 i excluded found=no answer pair pair_from pair_to
     local config_backup dnsmasq_backup expected_address
-    local -a excluded_ifaces=() remaining_pairs=()
+    local -a excluded_ifaces=() remaining_pairs=() remaining_reservations=()
     for ((i = 0; i < ${#SEGMENT_IFACES[@]}; i++)); do
         if [[ "${SEGMENT_IFACES[$i]}" == "$iface" ]]; then
             index="$i"
@@ -2509,6 +2509,13 @@ remove_segment() {
         fi
     done
     SEGMENT_ALLOW_PAIRS=("${remaining_pairs[@]}")
+
+    local reservation reservation_iface
+    for reservation in "${DHCP_RESERVATIONS[@]}"; do
+        IFS='|' read -r reservation_iface _ <<< "$reservation"
+        [[ "$reservation_iface" != "$iface" ]] && remaining_reservations+=("$reservation")
+    done
+    DHCP_RESERVATIONS=("${remaining_reservations[@]}")
 
     SEGMENT_NAMES=("Wi-Fi")
     for ((i = 1; i < ${#SEGMENT_IFACES[@]}; i++)); do
