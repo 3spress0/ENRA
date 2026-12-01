@@ -25,6 +25,7 @@ reject_rule() {
 }
 
 require_rule "Per-interface IPv4 source validation exists" 'ip saddr != '
+require_rule "Validator matches nftables normalized IPv4 source rules" 'expected_spoof_rule="iifname \\"${SEGMENT_IFACES[$i]}\\" ip saddr != ${SEGMENT_NETWORKS[$i]} drop"'
 require_rule "Segment-to-uplink forwarding is IPv4-only" 'iifname { $segment_if_set } oifname "$UPLINK_IF" meta nfproto ipv4 accept'
 require_rule "Inter-segment forwarding is explicitly IPv4-only" 'inter_segment_rule="iifname { $segment_if_set } oifname { $segment_if_set } meta nfproto ipv4 accept"'
 require_rule "Explicit pair allow rules constrain both source and destination networks" 'ip saddr ${SEGMENT_NETWORKS[$from_index]} ip daddr ${SEGMENT_NETWORKS[$to_index]} accept'
