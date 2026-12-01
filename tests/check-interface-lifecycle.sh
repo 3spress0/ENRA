@@ -34,8 +34,8 @@ require_rule "Saved Wi-Fi driver module is loaded during adapter discovery" 'mod
 require_rule "Bridge uplink is reattached after an adapter returns" 'Bridge uplink $UPLINK_IF is not attached to $BRIDGE_IF; scheduling bridge recovery.'
 require_rule "Routed segment MAC migration is persisted for legacy configs" 'Migrated routed segment adapter identities into the ENRA configuration.'
 require_rule "Manual stop clears the runtime recovery marker" 'rm -f /run/enra/wifi-ready'
-require_rule "AP mode is actively tested through nl80211" 'iw dev "$iface" set type __ap'
-require_rule "AP mode test restores the interface to managed mode" 'iw dev "$iface" set type managed'
+require_rule "AP capability check delegates actual mode switching to hostapd" 'hostapd performs the actual switch to AP mode during startup.'
+require_rule "The ENRA AP service does not run a manual interface mode-switch preflight" 'ExecStart=$hostapd_bin $HOSTAPD_FILE'
 require_rule "hostapd runs only after the AP mode preflight" 'ExecStartPre=/usr/local/sbin/enra ap-check'
 require_rule "AP service start attempts are rate limited" 'StartLimitBurst=3'
 require_rule "AP service failure is not reset on every link event" 'if [[ "$ENRA_INTERFACE_REBOUND" == "yes" ]]; then'
@@ -48,3 +48,9 @@ require_rule "Bridge startup moves uplink addresses to br-enra" 'move_global_add
 require_rule "Bridge shutdown restores addresses to the uplink" 'move_global_addresses "$BRIDGE_IF" "$UPLINK_IF"'
 
 printf 'ENRA interface lifecycle contract checks passed.\n'
+
+if grep -Fq 'ExecStartPre=/usr/local/sbin/enra ap-check' "$ENRA_SCRIPT"; then
+    printf '[FAIL] AP capability check must not change the interface before hostapd starts.\n' >&2
+    exit 1
+fi
+printf '[PASS] AP service has no intrusive manual mode-switch preflight.\n'
