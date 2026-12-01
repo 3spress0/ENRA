@@ -43,4 +43,4 @@ jobs:
         run: sudo bash tests/integration-bridge-addresses.sh
 
       - name: Lint setup script
-        run: shellcheck --severity=warning enra.sh install.sh update.sh tests/check-firewall-policy.sh tests/check-interface-lifecycle.sh tests/check-setup-wizard.sh tests/integration-firewall.sh tests/integration-link-events.sh
+        run: shellcheck --severity=warning enra.sh install.sh update.sh tests/check-firewall-policy.sh tests/check-interface-lifecycle.sh tests/check-setup-wizard.sh tests/integration-firewall.sh tests/integration-link-events.sh tests/integration-bridge-addresses.sh
