@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-readonly ENRA_VERSION="0.8.1"
+readonly ENRA_VERSION="0.8.2"
 readonly CONFIG_DIR="/etc/enra"
 readonly CONFIG_FILE="$CONFIG_DIR/enra.conf"
 readonly HOSTAPD_FILE="$CONFIG_DIR/hostapd.conf"
@@ -183,6 +183,86 @@ supports_ap_mode() {
              found && /^[[:space:]]+\*/ {if ($2 == "AP") exit 0; next}
              found && !/^[[:space:]]/ {exit 1}
              END {if (!found) exit 1}'
+}
+
+check_ap_mode() {
+    local iface="$1" current_type was_up=no error_file error_output ap_type
+
+    [[ -n "$iface" ]] || die "No Wi-Fi interface was supplied for the AP-mode check."
+    iw dev "$iface" info >/dev/null 2>&1 ||
+        die "Wi-Fi interface $iface is not available."
+    supports_ap_mode "$iface" ||
+        die "$iface does not advertise AP mode. Use a compatible Wi-Fi adapter and driver."
+
+    current_type="$(iw dev "$iface" info 2>/dev/null | awk '$1 == "type" {print tolower($2); exit}')"
+    [[ "$current_type" == "managed" ]] ||
+        die "$iface is currently in '$current_type' mode. ENRA expects an unused managed Wi-Fi interface before starting hostapd."
+
+    if iw dev "$iface" link 2>/dev/null | grep -q '^Connected to '; then
+        die "$iface is currently connected to another Wi-Fi network. Disconnect it before using it as an ENRA access point."
+    fi
+
+    if command -v rfkill >/dev/null 2>&1; then
+        rfkill unblock wifi >/dev/null 2>&1 || true
+    fi
+
+    if ip -o link show dev "$iface" 2>/dev/null | grep -Eq '<[^>]*UP([,>])'; then
+        was_up=yes
+    fi
+
+    error_file="$(mktemp)" || die "Could not create a temporary file for the Wi-Fi driver check."
+    if ! ip link set dev "$iface" down; then
+        rm -f "$error_file"
+        die "Could not bring $iface down for the AP-mode compatibility check."
+    fi
+
+    if ! iw dev "$iface" set type __ap 2>"$error_file"; then
+        error_output="$(cat "$error_file")"
+        iw dev "$iface" set type managed >/dev/null 2>&1 || true
+        if [[ "$was_up" == "yes" ]]; then
+            ip link set dev "$iface" up >/dev/null 2>&1 || true
+        fi
+        rm -f "$error_file"
+        die "The driver advertises AP mode, but the kernel refused to switch $iface into AP mode. This usually means another Wi-Fi service still owns the interface, or the driver only partially supports AP mode. Kernel response: ${error_output:-no details returned}. Check NetworkManager, wpa_supplicant and iwd before retrying."
+    fi
+
+    ap_type="$(iw dev "$iface" info 2>/dev/null | awk '$1 == "type" {print tolower($2); exit}')"
+    if [[ "$ap_type" != "ap" ]]; then
+        iw dev "$iface" set type managed >/dev/null 2>&1 || true
+        if [[ "$was_up" == "yes" ]]; then
+            ip link set dev "$iface" up >/dev/null 2>&1 || true
+        fi
+        rm -f "$error_file"
+        die "The kernel accepted the AP-mode request for $iface but did not report the interface as AP. The driver cannot be trusted to run hostapd."
+    fi
+
+    if ! iw dev "$iface" set type managed 2>"$error_file"; then
+        error_output="$(cat "$error_file")"
+        if [[ "$was_up" == "yes" ]]; then
+            ip link set dev "$iface" up >/dev/null 2>&1 || true
+        fi
+        rm -f "$error_file"
+        die "The AP-mode test passed, but ENRA could not restore $iface to managed mode. Kernel response: ${error_output:-no details returned}."
+    fi
+
+    if [[ "$was_up" == "yes" ]] && ! ip link set dev "$iface" up; then
+        rm -f "$error_file"
+        die "The AP-mode test passed, but $iface could not be brought back up."
+    fi
+
+    rm -f "$error_file"
+    success "$iface passed the kernel AP-mode switch test."
+}
+
+wait_for_ap_mode() {
+    local iface="$1" attempts=0 current_type
+    while (( attempts < 10 )); do
+        current_type="$(iw dev "$iface" info 2>/dev/null | awk '$1 == "type" {print tolower($2); exit}')"
+        [[ "$current_type" == "ap" ]] && return 0
+        attempts=$((attempts + 1))
+        sleep 1
+    done
+    return 1
 }
 
 interface_mac() {
@@ -1190,11 +1270,14 @@ EOF
 Description=ENRA wireless access point
 Wants=enra-network.service
 After=enra-network.service
+StartLimitIntervalSec=60
+StartLimitBurst=3
 
 [Service]
 Type=simple
 ExecCondition=/usr/local/sbin/enra preflight
 ExecStartPre=/usr/local/sbin/enra driver-load
+ExecStartPre=/usr/local/sbin/enra ap-check
 ExecStart=$hostapd_bin $HOSTAPD_FILE
 Restart=on-failure
 RestartSec=5
@@ -1296,8 +1379,12 @@ setup() {
     log "Starting ENRA access point service..."
     systemctl restart enra-ap.service || {
         journalctl -u enra-ap.service -n 60 --no-pager || true
-        die "hostapd failed. Check driver, firmware and AP-mode capabilities."
+        die "ENRA could not start hostapd. The AP-mode compatibility test or the driver startup failed."
     }
+    if ! wait_for_ap_mode "$WIFI_IF"; then
+        journalctl -u enra-ap.service -n 60 --no-pager || true
+        die "hostapd started without putting $WIFI_IF into AP mode. Setup was stopped instead of reporting a false success."
+    fi
     if [[ "$NETWORK_MODE" == "routed" ]]; then
         log "Starting ENRA DHCP/DNS service..."
         systemctl restart enra-dnsmasq.service || {
@@ -1707,7 +1794,10 @@ reconcile() (
         return 0
     }
 
-    systemctl reset-failed enra-network.service enra-ap.service enra-dnsmasq.service enra-hotplug-scan.service 2>/dev/null || true
+    systemctl reset-failed enra-network.service enra-dnsmasq.service enra-hotplug-scan.service 2>/dev/null || true
+    if [[ "$ENRA_INTERFACE_REBOUND" == "yes" ]]; then
+        systemctl reset-failed enra-ap.service 2>/dev/null || true
+    fi
     if [[ "$restart_stack" == "yes" ]] && systemctl is-active --quiet enra-network.service; then
         systemctl restart enra-network.service || {
             rm -f /run/enra/wifi-ready
@@ -1728,11 +1818,21 @@ reconcile() (
             return 0
         }
     elif ! systemctl is-active --quiet enra-ap.service; then
+        if systemctl is-failed --quiet enra-ap.service; then
+            rm -f /run/enra/wifi-ready
+            warn "ENRA access point is in a failed state. Automatic retries are paused to prevent a restart loop. Fix the driver/interface issue, then run 'sudo systemctl reset-failed enra-ap.service' and 'sudo enra start'."
+            return 0
+        fi
         systemctl start enra-ap.service || {
             rm -f /run/enra/wifi-ready
             warn "ENRA access point could not start. Inspect 'enra logs'."
             return 0
         }
+    fi
+    if ! wait_for_ap_mode "$WIFI_IF"; then
+        rm -f /run/enra/wifi-ready
+        warn "ENRA hostapd is not operating in AP mode on $WIFI_IF. Automatic startup is paused; inspect 'enra logs'."
+        return 0
     fi
     if [[ "$NETWORK_MODE" == "routed" ]]; then
         if [[ "$restart_stack" == "yes" ]] && systemctl is-active --quiet enra-dnsmasq.service; then
@@ -1911,6 +2011,9 @@ network_down() {
 driver_load() {
     require_root driver-load
     load_config
+    if command -v rfkill >/dev/null 2>&1; then
+        rfkill unblock wifi >/dev/null 2>&1 || true
+    fi
     if [[ -n "$DRIVER_MODULE" ]]; then modprobe "$DRIVER_MODULE"; fi
     local remaining=20
     while (( remaining > 0 )); do
@@ -2471,7 +2574,10 @@ refresh() {
         return 0
     fi
     systemctl restart enra-network.service
+    systemctl reset-failed enra-ap.service 2>/dev/null || true
     systemctl restart enra-ap.service
+    wait_for_ap_mode "$WIFI_IF" ||
+        die "ENRA hostapd did not put $WIFI_IF into AP mode. Inspect: journalctl -u enra-ap.service -n 60 --no-pager"
     if [[ "$NETWORK_MODE" == "routed" ]]; then
         systemctl restart enra-dnsmasq.service
     fi
@@ -2496,6 +2602,7 @@ Usage:
   sudo enra status      Show configuration and service health
   sudo enra /validate   Check configuration, interfaces, firewall and services
   sudo enra preflight   Check whether required interfaces are available
+  sudo enra ap-check    Verify that the Wi-Fi driver can switch into AP mode
   sudo enra reconcile   Reconcile ENRA services with currently connected hardware
   sudo enra /config     Edit the main ENRA configuration
   sudo enra /config show  Print the main ENRA configuration
@@ -2559,6 +2666,11 @@ case "$ACTION" in
     network-up) network_up ;;
     network-down) network_down ;;
     driver-load) driver_load ;;
+    ap-check)
+        require_root ap-check
+        load_config
+        check_ap_mode "$WIFI_IF"
+        ;;
     help|-h|--help) usage ;;
     *) usage; die "Unknown command: $ACTION" ;;
 esac
