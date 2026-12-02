@@ -157,9 +157,11 @@ expect_failure "Invalid hostname" reserve eth1 aa:bb:cc:dd:ee:03 192.168.20.60 '
 
 cp -a "$ENRA_CONFIG_FILE" "$config_before"
 cp -a "$ENRA_DNSMASQ_FILE" "$dnsmasq_before"
-if ENRA_TEST_SYSTEMCTL_FAIL=1 run_dhcp reserve eth1 aa:bb:cc:dd:ee:03 192.168.20.60 >/dev/null 2>&1; then
+export ENRA_TEST_SYSTEMCTL_FAIL=1
+if run_dhcp reserve eth1 aa:bb:cc:dd:ee:03 192.168.20.60 >/dev/null 2>&1; then
     fail "Reservation unexpectedly succeeded when the dnsmasq restart failed"
 fi
+unset ENRA_TEST_SYSTEMCTL_FAIL
 assert_unchanged "$config_before" "$ENRA_CONFIG_FILE" "Rollback after dnsmasq restart failure did not restore ENRA configuration"
 assert_unchanged "$dnsmasq_before" "$ENRA_DNSMASQ_FILE" "Rollback after dnsmasq restart failure did not restore dnsmasq configuration"
 pass "Failed dnsmasq restart restores both configuration files"
