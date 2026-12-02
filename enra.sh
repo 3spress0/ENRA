@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-readonly ENRA_VERSION="0.10.0"
-readonly CONFIG_DIR="/etc/enra"
-readonly CONFIG_FILE="$CONFIG_DIR/enra.conf"
-readonly HOSTAPD_FILE="$CONFIG_DIR/hostapd.conf"
-readonly DNSMASQ_FILE="$CONFIG_DIR/dnsmasq.conf"
-readonly DNSMASQ_LEASE_FILE="/var/lib/enra/dnsmasq.leases"
+readonly ENRA_VERSION="0.10.1"
+readonly CONFIG_DIR="${ENRA_CONFIG_DIR:-/etc/enra}"
+readonly CONFIG_FILE="${ENRA_CONFIG_FILE:-$CONFIG_DIR/enra.conf}"
+readonly HOSTAPD_FILE="${ENRA_HOSTAPD_FILE:-$CONFIG_DIR/hostapd.conf}"
+readonly DNSMASQ_FILE="${ENRA_DNSMASQ_FILE:-$CONFIG_DIR/dnsmasq.conf}"
+readonly DNSMASQ_LEASE_FILE="${ENRA_DNSMASQ_LEASE_FILE:-/var/lib/enra/dnsmasq.leases}"
 readonly BRIDGE_IF="br-enra"
 readonly INSTALLED_SCRIPT="/usr/local/sbin/enra"
 readonly UPDATE_SCRIPT="/usr/local/sbin/enra-update"
@@ -1114,7 +1114,8 @@ write_dnsmasq_config() {
                 if [[ -n "$reservation_hostname" && "$reservation_hostname" != "-" ]]; then
                     printf 'dhcp-host=%s,%s,%s,infinite\n' "$reservation_mac" "$reservation_ip" "$reservation_hostname"
                 else
-                    printf 'dhcp-host=%s,%s,infinite\n' "$reservation_mac" "$reservation_ip"
+                    # Keep the empty hostname field so dnsmasq parses "infinite" as the lease time.
+                    printf 'dhcp-host=%s,%s,,infinite\n' "$reservation_mac" "$reservation_ip"
                 fi
                 break
             done
@@ -3146,6 +3147,7 @@ systemd and a wireless driver with AP-mode support are required.
 EOF
 }
 
+if [[ "${ENRA_SOURCE_ONLY:-false}" != "true" ]]; then
 SELF_PATH="$(readlink -f "$0")"
 ACTION="${1:-help}"
 case "$ACTION" in
@@ -3183,3 +3185,4 @@ case "$ACTION" in
     help|-h|--help) usage ;;
     *) usage; die "Unknown command: $ACTION" ;;
 esac
+fi
