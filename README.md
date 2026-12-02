@@ -16,7 +16,7 @@
 ```
 
 **espress0's Network Routing Architecture**  
-`Version 0.10.0` | Linux network infrastructure
+`Version 0.10.1` | Linux network infrastructure
 
 ENRA turns a compatible Linux computer into a configurable Wi-Fi access point and network router. It discovers network adapters, guides you through setup, configures the required services and keeps the access point running when a cable or adapter is temporarily disconnected.
 
@@ -254,7 +254,7 @@ ENRA does not currently implement VLAN management, 802.1X/RADIUS, captive portal
 
 ## Development and testing
 
-ENRA is an early release. GitHub Actions checks Bash syntax, ShellCheck, setup behavior, firewall policy, packet forwarding in Linux network namespaces and kernel link-event delivery using virtual Ethernet devices.
+ENRA is an early release. GitHub Actions checks Bash syntax, ShellCheck, setup behavior, firewall policy, packet forwarding in Linux network namespaces, kernel link-event delivery, and DHCP reservation/device-inventory behavior. DHCP tests validate generated configuration with dnsmasq, exercise reservation validation and rollback, and test lease/neighbour aggregation with isolated fixtures.
 
 These automated tests cover important routing and recovery behavior, but they do not emulate physical Wi-Fi radios, chipset/driver compatibility, hostapd radio behavior or every DHCP client. Not every supported distribution, kernel, adapter, security mode or topology has been physically tested.
 
