@@ -78,12 +78,27 @@ case "$*" in
     "neigh show dev eth1")
         printf '%s\n' "192.168.20.30 lladdr aa:bb:cc:dd:ee:40 DELAY"
         ;;
+    "neigh show dev wlan0")
+        printf '%s\n' "192.168.10.50 lladdr aa:bb:cc:dd:ee:50 REACHABLE"
+        ;;
+    "neigh show dev br-enra")
+        printf '%s\n' "192.168.10.50 lladdr aa:bb:cc:dd:ee:50 REACHABLE"
+        ;;
     *)
         exit 1
         ;;
 esac
 EOF
-chmod +x "$TMP_DIR/bin/systemctl" "$TMP_DIR/bin/ip"
+cat > "$TMP_DIR/bin/iw" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$*" == "dev wlan0 station dump" ]]; then
+    printf '%s\n' "Station aa:bb:cc:dd:ee:50 (on wlan0)"
+else
+    exit 1
+fi
+EOF
+
+chmod +x "$TMP_DIR/bin/systemctl" "$TMP_DIR/bin/ip" "$TMP_DIR/bin/iw"
 export PATH="$TMP_DIR/bin:$PATH"
 
 fail() {
@@ -107,8 +122,8 @@ run_dhcp() {
 run_devices() {
     bash -c '
         source "$ENRA_TEST_ROOT/enra.sh"
-        devices
-    '
+        devices "$@"
+    ' enra-test "$@"
 }
 
 assert_unchanged() {
@@ -190,6 +205,20 @@ grep -Fq '192.168.10.30' <<< "$device_output" || fail "Neighbour-only device is 
 grep -Fq '192.168.20.30' <<< "$device_output" || fail "Second-segment neighbour is missing from device inventory"
 grep -Fq 'REACHABLE' <<< "$device_output" || fail "Neighbour state is missing from device inventory"
 grep -Fq 'LEASED' <<< "$device_output" || fail "Lease-only device is not marked as leased"
+grep -Fq 'aa:bb:cc:dd:ee:50' <<< "$device_output" || fail "Associated Wi-Fi client is missing from device inventory"
+grep -Fq 'ASSOCIATED' <<< "$device_output" || fail "Wi-Fi association is not marked as connected"
+grep -Fq '192.168.10.50' <<< "$device_output" || fail "Wi-Fi client IP address was not joined from neighbour data"
+
+if run_devices --watch 0 >/dev/null 2>&1; then
+    fail "A zero-second watch interval was unexpectedly accepted"
+fi
+pass "Wi-Fi associations are reported separately from DHCP leases and invalid watch intervals are rejected"
+
+sed -i 's/^NETWORK_MODE=routed$/NETWORK_MODE=bridge/' "$ENRA_CONFIG_FILE"
+bridge_output="$(run_devices)" || fail "Bridge-mode device inventory failed"
+grep -Fq '192.168.10.50' <<< "$bridge_output" || fail "Bridge neighbour entry is missing from device inventory"
+grep -Fq 'ASSOCIATED' <<< "$bridge_output" || fail "Bridge-mode Wi-Fi client association is missing"
+pass "Bridge mode lists associated Wi-Fi clients and observed bridge neighbours"
 if grep -Fq '192.168.10.99' <<< "$device_output" || grep -Fq 'expired-device' <<< "$device_output"; then
     fail "Expired DHCP lease was shown as a current device"
 fi

@@ -2381,49 +2381,121 @@ driver_load() {
     die "Wireless interface $WIFI_IF did not appear."
 }
 
-devices() {
+devices_snapshot() {
     [[ -f "$CONFIG_FILE" ]] || die "ENRA is not configured. Run: sudo enra setup"
     load_config
-    [[ "$NETWORK_MODE" == "routed" ]] || die "Device inventory is currently available in Routed mode."
+
     local now iface ip_addr mac state expiry lease_mac lease_ip lease_host
-    local -A device_macs=() device_hosts=() device_states=() device_ifaces=()
+    local -A device_ips=() device_macs=() device_hosts=() device_states=() device_ifaces=()
+    local -a inventory_ifaces=() seen_ifaces=()
     now="$(date +%s)"
-    if [[ -r "$DNSMASQ_LEASE_FILE" ]]; then
+
+    if [[ "$NETWORK_MODE" == "routed" && -r "$DNSMASQ_LEASE_FILE" ]]; then
         while read -r expiry lease_mac lease_ip lease_host _; do
             [[ -n "${lease_ip:-}" ]] || continue
             [[ "$expiry" == "0" || "$expiry" -gt "$now" ]] || continue
-            device_macs["$lease_ip"]="$lease_mac"
-            device_hosts["$lease_ip"]="${lease_host:-(unknown)}"
-            device_ifaces["$lease_ip"]="$(ip -4 route get "$lease_ip" 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i=="dev") {print $(i+1); exit}}')"
-            device_ifaces["$lease_ip"]="${device_ifaces[$lease_ip]:-unknown}"
+            [[ -n "${lease_mac:-}" && "$lease_mac" == *:* ]] || continue
+            mac="${lease_mac,,}"
+            device_ips["$mac"]="$lease_ip"
+            device_macs["$mac"]="$mac"
+            [[ -n "$lease_host" && "$lease_host" != "*" ]] || lease_host="(unknown)"
+            device_hosts["$mac"]="$lease_host"
+            device_states["$mac"]="LEASED"
+            device_ifaces["$mac"]="$(ip -4 route get "$lease_ip" 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i=="dev") {print $(i+1); exit}}')"
+            device_ifaces["$mac"]="${device_ifaces[$mac]:-unknown}"
         done < "$DNSMASQ_LEASE_FILE"
     fi
-    for iface in "${SEGMENT_IFACES[@]}"; do
+
+    if [[ "$NETWORK_MODE" == "routed" ]]; then
+        inventory_ifaces=("${SEGMENT_IFACES[@]}")
+        [[ "$ACCESS_MODE" != "wifi" || -z "$WIFI_IF" ]] || inventory_ifaces+=("$WIFI_IF")
+    else
+        inventory_ifaces=("$BRIDGE_IF")
+    fi
+
+    for iface in "${inventory_ifaces[@]}"; do
+        [[ -n "$iface" ]] || continue
+        if [[ " ${seen_ifaces[*]} " == *" $iface "* ]]; then
+            continue
+        fi
+        seen_ifaces+=("$iface")
         while read -r ip_addr mac state; do
             [[ -n "${ip_addr:-}" && "${mac:-}" == *:* ]] || continue
-            device_macs["$ip_addr"]="$mac"
-            device_states["$ip_addr"]="${state:-UNKNOWN}"
-            device_ifaces["$ip_addr"]="$iface"
+            mac="${mac,,}"
+            device_ips["$mac"]="$ip_addr"
+            device_macs["$mac"]="$mac"
+            device_hosts["$mac"]="${device_hosts[$mac]:-(unknown)}"
+            device_states["$mac"]="${state:-UNKNOWN}"
+            device_ifaces["$mac"]="$iface"
         done < <(ip neigh show dev "$iface" 2>/dev/null | awk '{mac=""; for (i=1;i<=NF;i++) if ($i=="lladdr") mac=$(i+1); if (mac!="") print $1,mac,$NF}' || true)
     done
-    printf '%-16s %-18s %-22s %-14s %-16s\n' "IP ADDRESS" "MAC ADDRESS" "HOSTNAME" "SEGMENT" "NEIGHBOUR STATE"
+
+    if [[ "$ACCESS_MODE" == "wifi" && -n "$WIFI_IF" ]] && command -v iw >/dev/null 2>&1; then
+        while read -r mac; do
+            [[ "$mac" =~ ^([[:xdigit:]]{2}:){5}[[:xdigit:]]{2}$ ]] || continue
+            mac="${mac,,}"
+            device_ips["$mac"]="${device_ips[$mac]:-}"
+            device_macs["$mac"]="$mac"
+            device_hosts["$mac"]="${device_hosts[$mac]:-(unknown)}"
+            device_states["$mac"]="ASSOCIATED"
+            device_ifaces["$mac"]="$WIFI_IF"
+        done < <(iw dev "$WIFI_IF" station dump 2>/dev/null | awk '$1 == "Station" {print $2}' || true)
+    fi
+
+    printf 'Network mode: %s\n' "$NETWORK_MODE"
+    printf '%-16s %-18s %-22s %-14s %-16s\n' "IP ADDRESS" "MAC ADDRESS" "HOSTNAME" "INTERFACE" "STATUS"
     printf '%-16s %-18s %-22s %-14s %-16s\n' "----------------" "------------------" "----------------------" "--------------" "----------------"
-    local -a addresses=()
-    for ip_addr in "${!device_macs[@]}"; do addresses+=("$ip_addr"); done
-    if (( ${#addresses[@]} == 0 )); then
-        log "No DHCP leases or neighbour entries found yet."
+
+    if (( ${#device_macs[@]} == 0 )); then
+        log "No devices found in DHCP leases, neighbour tables or Wi-Fi associations."
         return 0
     fi
-    while IFS= read -r ip_addr; do
-        [[ -n "$ip_addr" ]] || continue
+
+    printf 'Devices found: %s\n' "${#device_macs[@]}"
+    while IFS='|' read -r _ mac; do
+        [[ -n "$mac" ]] || continue
         printf '%-16s %-18s %-22.22s %-14s %-16s\n' \
-            "$ip_addr" "${device_macs[$ip_addr]:-unknown}" "${device_hosts[$ip_addr]:-(unknown)}" \
-            "${device_ifaces[$ip_addr]:-unknown}" "${device_states[$ip_addr]:-LEASED}"
-    done < <(printf '%s\n' "${addresses[@]}" | sort -V)
+            "${device_ips[$mac]:--}" "$mac" "${device_hosts[$mac]:-(unknown)}" \
+            "${device_ifaces[$mac]:-unknown}" "${device_states[$mac]:-UNKNOWN}"
+    done < <(for mac in "${!device_macs[@]}"; do
+        printf '%s|%s\n' "${device_ips[$mac]:-~}" "$mac"
+    done | sort -t '|' -k1,1V)
+
     printf '\n'
-    log "Lease data is not proof that a device is currently online. Neighbour state is shown when available."
+    log "ASSOCIATED means a Wi-Fi client is joined to the ENRA access point."
+    log "LEASED means a DHCP lease is valid; it does not prove that the device is online."
+    log "Other statuses are kernel neighbour states and may be stale."
 }
 
+devices() {
+    local interval=0
+
+    case "$#" in
+        0) ;;
+        1)
+            [[ "$1" == "--watch" ]] || die "Usage: sudo enra devices [--watch [seconds]]"
+            interval=3
+            ;;
+        2)
+            [[ "$1" == "--watch" && "$2" =~ ^[0-9]+$ ]] || die "Usage: sudo enra devices [--watch [seconds]]"
+            interval=$((10#$2))
+            (( interval >= 1 && interval <= 300 )) || die "Watch interval must be between 1 and 300 seconds."
+            ;;
+        *)
+            die "Usage: sudo enra devices [--watch [seconds]]"
+            ;;
+    esac
+
+    while true; do
+        if (( interval > 0 )); then
+            printf '\033[H\033[2J'
+        fi
+        devices_snapshot
+        (( interval > 0 )) || break
+        printf 'Refreshing every %s seconds. Press Ctrl+C to exit.\n' "$interval"
+        sleep "$interval"
+    done
+}
 
 service_report() {
     local label="$1" unit="$2" active enabled
@@ -3406,7 +3478,8 @@ Usage:
   sudo enra setup wifi                    Reconfigure Wi-Fi without changing segments
   sudo enra setup dns [IPv4]              Change the DNS resolver for routed clients
   sudo enra setup dhcp <list|reserve|remove> Manage static DHCP reservations
-  sudo enra devices                       Show connected and recently leased devices
+  sudo enra devices                       Show known devices and their connection state
+  sudo enra devices --watch [seconds]     Refresh the device inventory continuously (default: 3 seconds)
   sudo enra doctor                        Run configuration and service diagnostics
   sudo enra help                          Show this help
   sudo enra status      Show configuration and service health
@@ -3457,7 +3530,7 @@ ACTION="${1:-help}"
 case "$ACTION" in
     setup) setup "${@:2}" ;;
     status) status ;;
-    devices) devices ;;
+    devices) devices "${@:2}" ;;
     doctor) validate ;;
     dhcp) setup_dhcp "${@:2}" ;;
 
