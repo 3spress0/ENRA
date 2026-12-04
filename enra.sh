@@ -2629,7 +2629,7 @@ start() {
     load_config
     install_services
     systemctl daemon-reload
-    systemctl reset-failed enra-ap.service 2>/dev/null || true
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then systemctl reset-failed enra-ap.service 2>/dev/null || true; fi
     udevadm control --reload-rules 2>/dev/null || true
     systemctl start enra-devices.service
     systemctl start enra-link-monitor.service
@@ -2640,6 +2640,7 @@ stop() {
     systemctl stop enra-link-monitor.service 'enra-hotplug@*.service' enra-hotplug-scan.service enra-dnsmasq.service enra-ap.service enra-network.service 2>/dev/null || true
     rm -f /run/enra/wifi-ready /run/enra/network-ready
 }
+
 remove_segment() {
     require_root remove-segment
     require_systemd
@@ -2781,6 +2782,7 @@ disable_services() {
         systemctl disable "${units[@]}" >/dev/null || true
     fi
 }
+
 disable() {
     require_root disable
     require_systemd
