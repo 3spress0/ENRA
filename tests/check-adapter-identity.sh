@@ -195,7 +195,7 @@ resolve_wired_segment_interfaces
 }
 printf '[PASS] Missing wired segments are restored when their original adapter returns under a new name.\n'
 
-# Wi-Fi mode can also contain additional wired routed segments. Never apply
+# Wi-Fi mode can also contain additional wired routed segments. Never apply (CI regression guard).
 # an Ethernet MAC recovery to the Wi-Fi segment at index zero.
 ENRA_SYS_CLASS_NET="$TMP_DIR/sys-wifi-segments"
 mkdir -p "$ENRA_SYS_CLASS_NET"
