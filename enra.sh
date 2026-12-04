@@ -2319,16 +2319,25 @@ service_report() {
 
 
 status() {
-    local iface
+    local iface operstate carrier i
+    local -a status_ifaces=()
     print_banner
     [[ -f "$CONFIG_FILE" ]] || die "ENRA is not configured. Run: sudo enra setup"
     load_config
-    printf 'Mode: %s\nWireless interface: %s\nUplink: %s\nSSID: %s\nBand/channel: %s GHz / %s\nSecurity: %s\nInter-segment traffic: %s\n\n' \
-        "$NETWORK_MODE" "$WIFI_IF" "$UPLINK_IF" "$SSID" "$BAND" "$CHANNEL" "$SECURITY" "$ALLOW_INTER_SEGMENT_TRAFFIC"
+    printf 'Network mode: %s\nAccess mode: %s\nUpstream: %s\nInter-segment traffic: %s\n' \
+        "$NETWORK_MODE" "$ACCESS_MODE" "$UPLINK_IF" "$ALLOW_INTER_SEGMENT_TRAFFIC"
+
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then
+        printf 'Wireless interface: %s\nSSID: %s\nBand/channel: %s GHz / %s\nSecurity: %s\n\n' \
+            "$WIFI_IF" "$SSID" "$BAND" "$CHANNEL" "$SECURITY"
+        status_ifaces=("$WIFI_IF" "$UPLINK_IF")
+    else
+        printf 'Wireless interface: not used (wired-only mode)\n\n'
+        status_ifaces=("$UPLINK_IF" "${SEGMENT_IFACES[@]}")
+    fi
 
     if [[ "$NETWORK_MODE" == "routed" ]]; then
         printf 'Routed network segments:\n'
-        local i
         for ((i = 0; i < ${#SEGMENT_IFACES[@]}; i++)); do
             printf '  %-16s %-12s gateway %-18s subnet %s\n' \
                 "${SEGMENT_NAMES[$i]}" "${SEGMENT_IFACES[$i]}" \
@@ -2343,21 +2352,19 @@ status() {
     service_report "Link monitor" enra-link-monitor.service
     service_report "NIC integration scan" enra-hotplug-scan.service
     service_report "Network" enra-network.service
-    service_report "Access point (hostapd)" enra-ap.service
-    if [[ "$NETWORK_MODE" == "routed" ]]; then
-        service_report "DHCP/DNS (dnsmasq)" enra-dnsmasq.service
-    fi
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then service_report "Access point (hostapd)" enra-ap.service; fi
+    if [[ "$NETWORK_MODE" == "routed" ]]; then service_report "DHCP/DNS (dnsmasq)" enra-dnsmasq.service; fi
 
     printf '\nConfigured interface availability:\n'
-    for iface in "$WIFI_IF" "$UPLINK_IF"; do
-        if [[ -z "$iface" ]] || ! ip link show dev "$iface" >/dev/null 2>&1; then
-            printf '  [MISSING] %s\n' "${iface:-unset}"
+    for iface in "${status_ifaces[@]}"; do
+        [[ -n "$iface" ]] || continue
+        if ! ip link show dev "$iface" >/dev/null 2>&1; then
+            printf '  [MISSING] %s\n' "$iface"
             continue
         fi
-        local operstate carrier
         operstate="$(cat "/sys/class/net/$iface/operstate" 2>/dev/null || printf 'unknown')"
         carrier="$(cat "/sys/class/net/$iface/carrier" 2>/dev/null || printf 'unknown')"
-        if [[ "$iface" == "$WIFI_IF" ]]; then
+        if [[ "$ACCESS_MODE" == "wifi" && "$iface" == "$WIFI_IF" ]]; then
             printf '  [PRESENT] %s (wireless, state: %s)\n' "$iface" "$operstate"
         elif [[ "$carrier" == "1" ]]; then
             printf '  [PRESENT] %s (Ethernet carrier: connected, state: %s)\n' "$iface" "$operstate"
@@ -2368,11 +2375,15 @@ status() {
         fi
     done
     printf '\nNetwork addresses:\n'; ip -br addr || true
-    printf '\nWireless interface state:\n'; iw dev || true
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then printf '\nWireless interface state:\n'; iw dev || true; fi
     printf '\nENRA logs:\n'; journalctl -u enra-link-monitor.service -u enra-network.service -u enra-ap.service -u enra-dnsmasq.service -n 30 --no-pager || true
 
-    printf '\nNote: ENRA uses its own enra-ap.service and (in routed mode) enra-dnsmasq.service.\n'
-    printf 'The distribution units hostapd.service and dnsmasq.service are not used by ENRA.\n'
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then
+        printf '\nNote: ENRA uses its own enra-ap.service and (in routed mode) enra-dnsmasq.service.\n'
+    else
+        printf '\nNote: Wired-only mode does not use hostapd or a wireless adapter.\n'
+    fi
+    printf 'ENRA uses its own enra-dnsmasq.service; the distribution dnsmasq.service is not used.\n'
 }
 validate_check() {
     case "$1" in
