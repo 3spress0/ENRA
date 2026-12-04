@@ -461,11 +461,82 @@ resolve_uplink_interface() {
     return 0
 }
 
+resolve_wired_segment_interfaces() {
+    [[ "$ACCESS_MODE" == "wired" && "$NETWORK_MODE" == "routed" ]] || return 0
+
+    local class_net="${ENRA_SYS_CLASS_NET:-/sys/class/net}"
+    local i j old_iface expected_mac current_mac iface_path iface candidate candidate_type used changed=no
+    for ((i = 0; i < ${#SEGMENT_IFACES[@]}; i++)); do
+        old_iface="${SEGMENT_IFACES[$i]}"
+        expected_mac="${SEGMENT_MACS[$i]:-}"
+        current_mac=""
+        [[ ! -d "$class_net/$old_iface" ]] || current_mac="$(interface_mac "$old_iface" 2>/dev/null || true)"
+
+        if [[ -d "$class_net/$old_iface" ]]; then
+            if [[ -z "$expected_mac" ]]; then
+                if [[ -n "$current_mac" ]]; then
+                    SEGMENT_MACS[$i]="$current_mac"
+                    changed=yes
+                fi
+                continue
+            fi
+            [[ "$current_mac" != "$expected_mac" ]] || continue
+            warn "Configured LAN interface name $old_iface now belongs to a different adapter (${current_mac:-MAC unavailable}). Searching for the saved adapter $expected_mac."
+        fi
+
+        [[ -n "$expected_mac" ]] || {
+            warn "LAN interface $old_iface is unavailable and has no saved MAC identity; run 'enra setup' to select its replacement."
+            continue
+        }
+
+        candidate=""
+        for iface_path in "$class_net"/*; do
+            [[ -d "$iface_path" ]] || continue
+            iface="${iface_path##*/}"
+            [[ "$iface" != "lo" && "$iface" != "$BRIDGE_IF" && "$iface" != "$UPLINK_IF" ]] || continue
+            candidate_type="$(interface_type_label "$iface")"
+            [[ "$candidate_type" == "Wired" ]] || continue
+            current_mac="$(interface_mac "$iface" 2>/dev/null || true)"
+            [[ -n "$current_mac" && "$current_mac" == "$expected_mac" ]] || continue
+
+            used=no
+            for ((j = 0; j < ${#SEGMENT_IFACES[@]}; j++)); do
+                [[ "$j" -eq "$i" || "${SEGMENT_IFACES[$j]}" != "$iface" ]] || used=yes
+            done
+            [[ "$used" == "no" ]] || continue
+            candidate="$iface"
+            break
+        done
+
+        if [[ -n "$candidate" ]]; then
+            SEGMENT_IFACES[$i]="$candidate"
+            ENRA_INTERFACE_REBOUND=yes
+            changed=yes
+            [[ -z "$old_iface" || "$old_iface" == "$candidate" ]] || rm -f "/etc/systemd/network/00-enra-$old_iface.network"
+            log "Rebound ${SEGMENT_NAMES[$i]} to adapter $candidate ($expected_mac)."
+        elif [[ -d "$class_net/$old_iface" ]]; then
+            warn "Refusing to use $old_iface for ${SEGMENT_NAMES[$i]}: its MAC does not match the saved adapter $expected_mac, and the saved adapter is not present."
+            return 1
+        else
+            warn "Saved LAN adapter $expected_mac for ${SEGMENT_NAMES[$i]} is not currently present; the segment will remain unavailable until it returns."
+        fi
+    done
+
+    if [[ "$changed" == "yes" ]]; then
+        save_main_config || { warn "Could not persist the recovered wired LAN adapter identities."; return 1; }
+        write_dnsmasq_config || { warn "Could not update DHCP/DNS bindings after wired LAN adapter recovery."; return 1; }
+        configure_network_manager
+        configure_networkd_unmanaged
+    fi
+    return 0
+}
+
 resolve_configured_interfaces() {
     local wifi_ready=yes uplink_ready=yes
     if [[ "$ACCESS_MODE" == "wifi" ]]; then
         resolve_wireless_interface || wifi_ready=no
     else
+        resolve_wired_segment_interfaces || wifi_ready=no
         local iface found_segment=no
         for iface in "${SEGMENT_IFACES[@]}"; do
             if [[ -d "/sys/class/net/$iface" ]]; then found_segment=yes; break; fi
@@ -484,7 +555,7 @@ resolve_configured_interfaces() {
         elif [[ "$ACCESS_MODE" == "wired" ]]; then
             warn "Routed mode is degraded: local wired LAN segments remain available, but the upstream interface is unavailable."
         else
-            warn "Routed mode is degraded: local Wi-Fi remains available, but the upstream interface is unavailable."
+            warn "Routed mode is degraded: local Wi-Fi remains available, but its upstream interface is unavailable."
         fi
     fi
     return 0
@@ -1682,6 +1753,9 @@ hotplug_add() (
     flock -w 60 9 || die "Timed out waiting for another ENRA interface update."
 
     load_config
+    if [[ "$ACCESS_MODE" == "wired" ]]; then
+        resolve_wired_segment_interfaces || return 0
+    fi
     if [[ "$force" != "yes" ]]; then
         if ! systemctl is-active --quiet enra-link-monitor.service; then
             log "ENRA is stopped; ignoring automatic interface event."
@@ -1770,6 +1844,10 @@ hotplug_add() (
 
     for ((index = 0; index < ${#SEGMENT_IFACES[@]}; index++)); do
         if [[ "$iface" == "${SEGMENT_IFACES[$index]}" ]]; then
+            if [[ -n "${SEGMENT_MACS[$index]:-}" && "$mac" != "${SEGMENT_MACS[$index]}" ]]; then
+                warn "Refusing to bind $iface to ${SEGMENT_NAMES[$index]}: its MAC does not match the saved adapter ${SEGMENT_MACS[$index]}."
+                return 0
+            fi
             if [[ -n "$mac" && "$mac" != "${SEGMENT_MACS[$index]:-}" ]]; then
                 SEGMENT_MACS[$index]="$mac"
                 save_main_config
