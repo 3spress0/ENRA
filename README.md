@@ -16,9 +16,9 @@
 ```
 
 **espress0's Network Routing Architecture**  
-`Version 0.10.1` | Linux network infrastructure
+`Version 0.10.2` | Linux network infrastructure
 
-ENRA turns a compatible Linux computer into a configurable Wi-Fi access point and network router. It discovers network adapters, guides you through setup, configures the required services and keeps the access point running when a cable or adapter is temporarily disconnected.
+ENRA turns a compatible Linux computer into a configurable network router with either a Wi-Fi access point or wired-only Ethernet networks. Wired-only mode does not require a wireless adapter. ENRA discovers network adapters, guides you through setup, configures the required services and recovers when a network interface or cable is temporarily disconnected.
 
 ## Get started
 
@@ -32,12 +32,11 @@ The installer downloads ENRA, installs its dependencies and launches the guided 
 
 The setup wizard helps you:
 
-1. Choose a Wi-Fi adapter that supports access-point mode.
-2. Choose whether ENRA should extend your existing network or create a separate one.
-3. Select the upstream or bridge Ethernet adapter where required.
-4. Choose the Wi-Fi country, band, channel and security mode.
-5. Set the Wi-Fi network name and password.
-6. Apply the configuration and start ENRA.
+1. Choose Wi-Fi access-point mode or wired-only Ethernet mode.
+2. Choose whether ENRA should extend an existing LAN or create routed network segments.
+3. Select the upstream and downstream network adapters.
+4. Configure Wi-Fi settings when using wireless access.
+5. Apply the configuration and start ENRA.
 
 Press Enter to accept the recommended defaults. Routed mode is the default because it creates a separate network behind the upstream connection. Choose Bridge explicitly when you only want an additional access point on an existing LAN. Keep a copy of the Wi-Fi password: ENRA stores it in a root-only configuration file and does not display it again after setup.
 
@@ -53,7 +52,8 @@ When the installer is piped into a non-interactive shell, it installs ENRA witho
 ## Requirements
 
 - A systemd-based Linux distribution using APT, DNF, Pacman or Zypper.
-- A Wi-Fi adapter and Linux driver that expose access-point mode through nl80211.
+- A Wi-Fi adapter and Linux driver that expose access-point mode through nl80211 when using Wi-Fi access.
+- For wired-only mode, at least two Ethernet interfaces: one upstream connection and one dedicated LAN interface. Additional LAN interfaces create additional isolated segments.
 - An internet connection during installation.
 - Root privileges to install packages and configure networking.
 - A separate wired adapter for bridge mode, or an upstream network connection for routed mode.
@@ -73,12 +73,14 @@ Non-systemd distributions, OpenWrt, BSD, Windows and macOS are not supported by 
 
 ## Choose a network mode
 
-The setup wizard asks how connected devices should reach your network.
+The setup wizard first asks how devices will connect to ENRA. Choose Wi-Fi when ENRA should broadcast a wireless network. Choose Wired-only when devices will connect through Ethernet and no Wi-Fi radio is available. Wired-only mode uses Routed networking and requires a separate upstream interface plus at least one dedicated downstream LAN interface. Virtual Ethernet adapters in a VM are valid interfaces, provided the hypervisor connects them to the intended networks. Wired-only mode does not broadcast Wi-Fi.
+
+The network-mode choice then determines how connected devices reach the upstream network.
 
 | Mode | What ENRA does | Choose it when |
 |---|---|---|
-| **Bridge** | Adds Wi-Fi to an existing Ethernet LAN. Your current router or firewall continues to provide DHCP, DNS, routing and network policy. | You want an additional access point on the same network. |
-| **Routed** | Creates a separate IPv4 network and provides DHCP, routing, NAT and firewall isolation. | You want ENRA clients on a separate network behind your existing router. This is the default mode. |
+| **Bridge** | Adds Wi-Fi to an existing Ethernet LAN. Your current router or firewall continues to provide DHCP, DNS, routing and network policy. | You want an additional wireless access point on the same network. |
+| **Routed** | Creates separate IPv4 networks and provides DHCP, routing, NAT and firewall isolation. | You want wireless clients, wired clients or both on separate networks behind your existing router. This is the default mode. |
 
 To change an existing installation from Bridge to Routed, run `sudo enra setup` and select Routed. ENRA now releases the previous bridge before reusing its Ethernet adapter as a routed segment. Running `sudo enra update` updates ENRA files and services but deliberately preserves the stored network mode; it does not switch an existing installation by itself.
 
@@ -117,15 +119,15 @@ Optional wired clients +-- ENRA gateways / DHCP / firewall / NAT
                               Existing router / Internet
 ```
 
-ENRA creates a separate IPv4 subnet for Wi-Fi. Additional dedicated Ethernet adapters can be added as separate routed segments, up to 32. Each segment receives its own gateway, subnet and DHCP range.
+With Wi-Fi access, ENRA creates a wireless IPv4 subnet and can add up to 32 dedicated Ethernet segments. With wired-only access, every routed segment is Ethernet-based and no wireless hardware or hostapd service is used. Each segment receives its own gateway, subnet and DHCP range.
 
-The Wi-Fi segment defaults to `10.42.0.1/24`, with DHCP addresses `10.42.0.50-10.42.0.200`. Additional wired segments receive separate subnets. Setup checks for conflicts and selects an available network when a suggested default is already in use.
+In Wi-Fi mode, the wireless segment defaults to `10.42.0.1/24`. In wired-only mode, the first Ethernet segment uses that subnet. DHCP addresses default to `10.42.0.50-10.42.0.200`; additional segments receive separate subnets. Setup checks for conflicts and selects an available network when a suggested default is already in use.
 
 By default, routed segments can access the upstream network but cannot initiate connections to other ENRA segments. The firewall accepts upstream return traffic for connections initiated by a segment, blocks new connections from the upstream side and checks that each segment uses its assigned IPv4 source range. You can allow all segments to communicate or add bidirectional allow rules for selected pairs, without opening access to every other segment.
 
 IPv6 forwarding through routed ENRA segments is blocked. ENRA does not currently provide IPv6 routing, DHCPv6 or router advertisements.
 
-Most installations only need the Wi-Fi segment. Add wired segments only when you have extra Ethernet adapters connected to networks that should be managed separately.
+Wi-Fi mode is suitable when clients need wireless access. Wired-only mode requires one upstream Ethernet interface and at least one additional dedicated Ethernet interface for clients. In either mode, add separate wired segments only when each network should be isolated from the others.
 
 ## Wi-Fi security
 
@@ -146,13 +148,13 @@ A persistent link monitor reacts to adapter and cable events. Disconnecting an E
 - In bridge mode, the access point and bridge remain available, but clients lose access to the upstream LAN until the cable is restored.
 - In routed mode, local Wi-Fi and DHCP remain available, but clients cannot reach the upstream network until it returns.
 
-If the configured Wi-Fi adapter is missing, ENRA defers services that require the access point instead of allowing unrelated services to fail. It only adopts a replacement automatically when exactly one suitable AP-capable adapter is available. If the choice is ambiguous, run `sudo enra setup` to select the adapter.
+In Wi-Fi mode, if the configured wireless adapter is missing, ENRA defers services that require the access point instead of allowing unrelated services to fail. In wired-only mode, ENRA does not look for a Wi-Fi adapter and continues to manage Ethernet segments. It can recover when configured Ethernet interfaces return.
 
 In routed mode, ENRA can automatically add eligible dedicated Ethernet adapters as isolated segments. This is enabled by default and can be disabled with `AUTO_ADD_INTERFACES=false` in `/etc/enra/enra.conf`. Adapters with an existing global IP address, default route, bridge/master assignment or explicit ifupdown configuration are skipped. Automatic segment integration is disabled in bridge mode because silently bridging an unknown adapter could join unrelated networks.
 
 ## Driver handling
 
-ENRA uses the driver already provided by Linux when it exposes a usable wireless interface. It does not replace a working driver. ENRA checks that the driver advertises AP capability and that the interface is not currently associated as a Wi-Fi client. It does not manually change the interface type before hostapd starts: hostapd performs the actual switch to AP mode. ENRA verifies that hostapd is active and the interface actually reports AP mode before reporting startup success. The hostapd service is rate-limited to prevent an endless restart loop.
+Wireless driver handling applies only when Wi-Fi access-point mode is selected. ENRA uses the driver already provided by Linux when it exposes a usable wireless interface. It does not replace a working driver. ENRA checks that the driver advertises AP capability and that the interface is not currently associated as a Wi-Fi client. It does not manually change the interface type before hostapd starts: hostapd performs the actual switch to AP mode. ENRA verifies that hostapd is active and the interface actually reports AP mode before reporting startup success. The hostapd service is rate-limited to prevent an endless restart loop.
 
 For USB ID `0bda:0811`, when no wireless interface is available, setup can attempt the in-kernel `rtw88_8821au` driver and offer a targeted RTL8821AU DKMS fallback. This is a specific recovery path, not a universal driver installer. For other adapters, install the correct driver and firmware through your distribution, verify that the adapter appears with `iw dev`, then run `sudo enra setup` again.
 
@@ -167,7 +169,7 @@ The installer places the `enra` command and updater in `/usr/local/sbin`.
 | `sudo enra setup` | Run the full interactive setup wizard. |
 | `sudo enra status` | Show ENRA configuration and service health. |
 | `sudo enra /validate` | Check configuration, interfaces, firewall and services. |
-| `sudo enra preflight` | Check whether required Wi-Fi hardware is available. |
+| `sudo enra preflight` | Check whether interfaces required by the selected access mode are available. |
 | `sudo enra reconcile` | Reconcile services with currently connected hardware. |
 | `sudo enra logs` | Show ENRA service logs. |
 | `sudo enra /config` | Edit the main configuration. |
