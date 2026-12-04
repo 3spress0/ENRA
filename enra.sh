@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-readonly ENRA_VERSION="0.10.1"
+readonly ENRA_VERSION="0.10.2"
 readonly CONFIG_DIR="${ENRA_CONFIG_DIR:-/etc/enra}"
 readonly CONFIG_FILE="${ENRA_CONFIG_FILE:-$CONFIG_DIR/enra.conf}"
 readonly HOSTAPD_FILE="${ENRA_HOSTAPD_FILE:-$CONFIG_DIR/hostapd.conf}"
@@ -55,6 +55,12 @@ load_config() {
     local config_migrated=no
     # shellcheck source=/etc/enra/enra.conf
     source "$CONFIG_FILE"
+    ACCESS_MODE="${ACCESS_MODE:-wifi}"
+    case "$ACCESS_MODE" in wifi|wired) ;; *) die "ACCESS_MODE must be wifi or wired." ;; esac
+    [[ "$ACCESS_MODE" != "wired" || "$NETWORK_MODE" == "routed" ]] || die "Wired-only access requires Routed network mode."
+    READY_MARKER="/run/enra/wifi-ready"
+    [[ "$ACCESS_MODE" != "wired" ]] || READY_MARKER="/run/enra/network-ready"
+    WIFI_IF="${WIFI_IF:-}"
     WIFI_MAC="${WIFI_MAC:-}"
     UPLINK_MAC="${UPLINK_MAC:-}"
     if [[ -z "${BRIDGE_ADDRESSES+x}" ]]; then
@@ -82,15 +88,20 @@ load_config() {
         DHCP_RESERVATIONS=()
     fi
 
-    # Migrate existing single-Wi-Fi routed configurations in memory.
+    # Migrate existing routed configurations in memory.
     if [[ "$NETWORK_MODE" == "routed" && -z "${SEGMENT_IFACES+x}" ]]; then
-        SEGMENT_IFACES=("$WIFI_IF")
-        SEGMENT_NAMES=("Wi-Fi")
-        SEGMENT_GATEWAYS=("$AP_GATEWAY")
-        SEGMENT_PREFIXES=("$AP_PREFIX")
-        SEGMENT_NETWORKS=("$AP_NETWORK")
-        SEGMENT_DHCP_STARTS=("$DHCP_START")
-        SEGMENT_DHCP_ENDS=("$DHCP_END")
+        if [[ "$ACCESS_MODE" == "wired" ]]; then
+            SEGMENT_IFACES=() SEGMENT_NAMES=() SEGMENT_GATEWAYS=()
+            SEGMENT_PREFIXES=() SEGMENT_NETWORKS=() SEGMENT_DHCP_STARTS=() SEGMENT_DHCP_ENDS=()
+        else
+            SEGMENT_IFACES=("$WIFI_IF")
+            SEGMENT_NAMES=("Wi-Fi")
+            SEGMENT_GATEWAYS=("$AP_GATEWAY")
+            SEGMENT_PREFIXES=("$AP_PREFIX")
+            SEGMENT_NETWORKS=("$AP_NETWORK")
+            SEGMENT_DHCP_STARTS=("$DHCP_START")
+            SEGMENT_DHCP_ENDS=("$DHCP_END")
+        fi
     fi
     if [[ "$NETWORK_MODE" == "routed" && -z "${SEGMENT_MACS+x}" ]]; then
         SEGMENT_MACS=()
@@ -439,7 +450,18 @@ resolve_uplink_interface() {
 
 resolve_configured_interfaces() {
     local wifi_ready=yes uplink_ready=yes
-    resolve_wireless_interface || wifi_ready=no
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then
+        resolve_wireless_interface || wifi_ready=no
+    else
+        local iface found_segment=no
+        for iface in "${SEGMENT_IFACES[@]}"; do
+            if [[ -d "/sys/class/net/$iface" ]]; then found_segment=yes; break; fi
+        done
+        if [[ "$found_segment" != "yes" ]]; then
+            warn "No configured wired LAN interface is currently available."
+            wifi_ready=no
+        fi
+    fi
     resolve_uplink_interface || uplink_ready=no
 
     [[ "$wifi_ready" == "yes" ]] || return 1
@@ -584,6 +606,24 @@ choose_wireless_interface() {
 }
 
 
+choose_access_mode() {
+    local answer default_mode=1 available
+    available="$(wireless_ap_interfaces 2>/dev/null || true)"
+    if [[ "${ACCESS_MODE:-}" == "wired" || -z "$available" ]]; then default_mode=2; fi
+    printf '\nHow will devices connect to ENRA?\n'
+    printf '  1) Wi-Fi access point (requires an AP-capable Wi-Fi radio)\n'
+    printf '  2) Wired Ethernet networks (no Wi-Fi adapter required)\n'
+    read -r -p "Select an access type [$default_mode]: " answer
+    answer="${answer:-$default_mode}"
+    case "$answer" in
+        1|wifi|wireless) ACCESS_MODE="wifi" ;;
+        2|wired|ethernet) ACCESS_MODE="wired" ;;
+        *) die "Enter 1 for Wi-Fi or 2 for wired Ethernet." ;;
+    esac
+    READY_MARKER="/run/enra/wifi-ready"
+    [[ "$ACCESS_MODE" != "wired" ]] || READY_MARKER="/run/enra/network-ready"
+}
+
 choose_network_mode() {
     local answer
     printf '\nHow should devices connected to ENRA reach your network?\n'
@@ -602,7 +642,7 @@ choose_network_mode() {
 }
 
 choose_interface() {
-    local prompt="$1" protect_default="$2" iface path kind link ipv4 route selected
+    local prompt="$1" protect_default="$2" exclude_uplink="${3:-no}" require_wired="${4:-no}" iface path kind link ipv4 route selected
     local default_index=1 default_route_index=0 connected_index=0 selection selection_number i found=no
     local -a choices=()
 
@@ -615,7 +655,7 @@ choose_interface() {
         iface="${path##*/}"
         [[ "$iface" != "lo" && "$iface" != "$WIFI_IF" && "$iface" != "$BRIDGE_IF" ]] || continue
         kind="$(interface_type_label "$iface")"
-        if [[ "$protect_default" == "yes" ]]; then
+        if [[ "$protect_default" == "yes" || "$require_wired" == "yes" ]]; then
             [[ "$kind" == "Wired" ]] || continue
         else
             [[ "$kind" == "Wired" || "$kind" == "Wi-Fi" ]] || continue
@@ -831,6 +871,54 @@ PY
 }
 
 
+configure_wired_interfaces() {
+    local segment_count selected i gateway prefix start end network
+    NETWORK_MODE="routed"
+    WIFI_IF=""
+    WIFI_MAC=""
+    UPLINK_IF="$(choose_interface "Select the Ethernet adapter connected to your existing router/internet." no no yes)"
+    UPLINK_MAC="$(interface_mac "$UPLINK_IF" 2>/dev/null || true)"
+    read -r -p "DNS server for connected devices [1.1.1.1]: " DNS_UPSTREAM
+    DNS_UPSTREAM="${DNS_UPSTREAM:-1.1.1.1}"
+    python3 -c 'import ipaddress,sys; ipaddress.IPv4Address(sys.argv[1])' "$DNS_UPSTREAM" >/dev/null 2>&1 ||
+        die "Enter a valid IPv4 DNS server address, for example 1.1.1.1."
+    SEGMENT_IFACES=() SEGMENT_MACS=() SEGMENT_NAMES=() SEGMENT_GATEWAYS=()
+    SEGMENT_PREFIXES=() SEGMENT_NETWORKS=() SEGMENT_DHCP_STARTS=() SEGMENT_DHCP_ENDS=()
+    read -r -p "How many wired LAN segments should ENRA create? [1]: " segment_count
+    segment_count="${segment_count:-1}"
+    [[ "$segment_count" =~ ^[0-9]+$ ]] || die "Enter a whole number of wired LAN segments."
+    segment_count=$((10#$segment_count))
+    (( segment_count >= 1 && segment_count <= 32 )) || die "ENRA supports between 1 and 32 wired LAN segments."
+    for ((i = 1; i <= segment_count; i++)); do
+        printf '\nWired LAN segment %s of %s\n' "$i" "$segment_count" >&2
+        selected="$(choose_interface "Select a dedicated Ethernet adapter for this LAN segment." yes yes yes)"
+        [[ "$selected" != "$UPLINK_IF" ]] || die "$selected is already assigned as the upstream interface."
+        validate_routed_port "$selected"
+        gateway="10.$((41 + i)).0.1"; prefix="24"
+        start="10.$((41 + i)).0.50"; end="10.$((41 + i)).0.200"
+        if ! network="$(validate_segment_network "$gateway" "$prefix" "$start" "$end" "$DNS_UPSTREAM" "${SEGMENT_NETWORKS[@]}" 2>/dev/null)"; then
+            network="$(next_segment_network)" || die "ENRA could not find an unused subnet for wired LAN segment $i."
+            gateway="${network%.*}.1"; start="${network%.*}.50"; end="${network%.*}.200"
+        fi
+        SEGMENT_IFACES+=("$selected")
+        SEGMENT_MACS+=("$(interface_mac "$selected" 2>/dev/null || true)")
+        SEGMENT_NAMES+=("Ethernet $i")
+        SEGMENT_GATEWAYS+=("$gateway")
+        SEGMENT_PREFIXES+=("$prefix")
+        SEGMENT_NETWORKS+=("$network")
+        SEGMENT_DHCP_STARTS+=("$start")
+        SEGMENT_DHCP_ENDS+=("$end")
+        printf '  Assigned subnet: %s (gateway %s)\n' "$network" "$gateway" >&2
+    done
+    AP_GATEWAY="${SEGMENT_GATEWAYS[0]}"; AP_PREFIX="${SEGMENT_PREFIXES[0]}"
+    AP_NETWORK="${SEGMENT_NETWORKS[0]}"; DHCP_START="${SEGMENT_DHCP_STARTS[0]}"
+    DHCP_END="${SEGMENT_DHCP_ENDS[0]}"
+    SSID="" SSID_HEX="" COUNTRY_CODE="" BAND="" CHANNEL="" SECURITY="" PASSPHRASE=""
+    if systemctl is-active --quiet dnsmasq.service; then
+        die "The system dnsmasq.service is active. Stop and inspect that service before choosing a separate ENRA network."
+    fi
+}
+
 configure_interfaces() {
     local segment_count selected i default_gateway gateway prefix start end network existing
     local customize add_segments
@@ -1024,8 +1112,8 @@ save_main_config() {
     chmod 700 "$CONFIG_DIR"
     config_tmp="$(mktemp "$CONFIG_DIR/.enra.conf.XXXXXX")"
     {
-        printf 'NETWORK_MODE=%q\nWIFI_IF=%q\nWIFI_MAC=%q\nUPLINK_IF=%q\nUPLINK_MAC=%q\nSSID=%q\nSSID_HEX=%q\n' \
-            "$NETWORK_MODE" "$WIFI_IF" "${WIFI_MAC:-}" "$UPLINK_IF" "${UPLINK_MAC:-}" "$SSID" "$SSID_HEX"
+        printf 'NETWORK_MODE=%q\nACCESS_MODE=%q\nWIFI_IF=%q\nWIFI_MAC=%q\nUPLINK_IF=%q\nUPLINK_MAC=%q\nSSID=%q\nSSID_HEX=%q\n' \
+            "$NETWORK_MODE" "$ACCESS_MODE" "$WIFI_IF" "${WIFI_MAC:-}" "$UPLINK_IF" "${UPLINK_MAC:-}" "$SSID" "$SSID_HEX"
         printf 'AUTO_DISCOVER_WIFI=%q\n' "${AUTO_DISCOVER_WIFI:-true}"
         printf 'COUNTRY_CODE=%q\nBAND=%q\nCHANNEL=%q\nSECURITY=%q\n' "$COUNTRY_CODE" "$BAND" "$CHANNEL" "$SECURITY"
         printf 'AP_GATEWAY=%q\nAP_PREFIX=%q\nAP_NETWORK=%q\n' "$AP_GATEWAY" "$AP_PREFIX" "$AP_NETWORK"
@@ -1055,6 +1143,11 @@ save_main_config() {
 
 write_configuration() {
     local ssid_bytes ssid_default="${SSID:-ENRA Wi-Fi}"
+    if [[ "$ACCESS_MODE" == "wired" ]]; then
+        save_main_config
+        write_dnsmasq_config
+        return 0
+    fi
     printf '\nChoose the Wi-Fi name that will appear on phones, laptops and other devices.\n' >&2
     read -r -p "Wi-Fi network name [$ssid_default]: " SSID
     SSID="${SSID:-$ssid_default}"
@@ -1176,8 +1269,11 @@ EOF
     done
 }
 install_services() {
-    local hostapd_bin dnsmasq_bin update_source
-    hostapd_bin="$(command -v hostapd)"
+    local hostapd_bin="" dnsmasq_bin update_source
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then
+        hostapd_bin="$(command -v hostapd 2>/dev/null || true)"
+        [[ -n "$hostapd_bin" ]] || die "hostapd is required for Wi-Fi access-point mode."
+    fi
     dnsmasq_bin="$(command -v dnsmasq 2>/dev/null || true)"
     if [[ "$(readlink -f "$SELF_PATH")" != "$INSTALLED_SCRIPT" ]]; then
         install -D -m 0755 "$SELF_PATH" "$INSTALLED_SCRIPT"
@@ -1212,8 +1308,8 @@ EOF
     cat > /etc/systemd/system/enra-hotplug-scan.service <<'EOF'
 [Unit]
 Description=ENRA scan for unassigned Ethernet interfaces
-Wants=enra-network.service enra-ap.service
-After=enra-network.service enra-ap.service enra-dnsmasq.service
+Wants=enra-network.service
+After=enra-network.service enra-dnsmasq.service
 
 [Service]
 Type=oneshot
@@ -1250,7 +1346,7 @@ Description=ENRA network configuration
 Requires=enra-devices.service
 Wants=network-pre.target
 After=enra-devices.service network-pre.target NetworkManager.service systemd-networkd.service
-Before=enra-ap.service enra-dnsmasq.service
+Before=enra-dnsmasq.service
 
 [Service]
 Type=oneshot
@@ -1262,7 +1358,8 @@ ExecStop=/usr/local/sbin/enra network-down
 [Install]
 WantedBy=multi-user.target
 EOF
-    cat > /etc/systemd/system/enra-ap.service <<EOF
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then
+        cat > /etc/systemd/system/enra-ap.service <<EOF
 [Unit]
 Description=ENRA wireless access point
 Wants=enra-network.service
@@ -1281,13 +1378,17 @@ RestartSec=5
 [Install]
 WantedBy=multi-user.target
 EOF
+    else
+        systemctl disable --now enra-ap.service >/dev/null 2>&1 || true
+        rm -f /etc/systemd/system/enra-ap.service
+    fi
     if [[ "$NETWORK_MODE" == "routed" ]]; then
         [[ -n "$dnsmasq_bin" ]] || die "dnsmasq binary was not installed."
         cat > /etc/systemd/system/enra-dnsmasq.service <<EOF
 [Unit]
 Description=ENRA DHCP and DNS service
-Wants=enra-network.service enra-ap.service
-After=enra-network.service enra-ap.service
+Wants=enra-network.service
+After=enra-network.service
 
 [Service]
 Type=simple
@@ -1590,7 +1691,9 @@ hotplug_add() (
     fi
 
     mac="$(interface_mac "$iface" 2>/dev/null || true)"
-    for ((index = 1; index < ${#SEGMENT_IFACES[@]}; index++)); do
+    local first_ethernet_index=1
+    [[ "$ACCESS_MODE" != "wired" ]] || first_ethernet_index=0
+    for ((index = first_ethernet_index; index < ${#SEGMENT_IFACES[@]}; index++)); do
         old_iface="${SEGMENT_IFACES[$index]}"
         if [[ "$old_iface" != "$iface" && ! -d "/sys/class/net/$old_iface" && -n "$mac" && "$mac" == "${SEGMENT_MACS[$index]:-}" ]]; then
             log "Restoring saved Ethernet segment ${SEGMENT_NAMES[$index]} on reconnected adapter $iface."
@@ -1655,8 +1758,10 @@ hotplug_add() (
         fi
     done
 
-    if (( ${#SEGMENT_IFACES[@]} >= 33 )); then
-        warn "ENRA already has its Wi-Fi segment and 32 Ethernet segments. Skipping $iface."
+    local max_segments=33
+    [[ "$ACCESS_MODE" != "wired" ]] || max_segments=32
+    if (( ${#SEGMENT_IFACES[@]} >= max_segments )); then
+        warn "ENRA already has its maximum of $max_segments routed segments. Skipping $iface."
         return 0
     fi
     [[ ! -L "$path/master" ]] || {
@@ -1899,7 +2004,7 @@ check_missing_segments() {
 network_up() {
     require_root network-up
     load_config
-    configured_interfaces_ready || die "ENRA cannot configure networking until the configured Wi-Fi and upstream interfaces are available."
+    configured_interfaces_ready || die "ENRA cannot configure networking until a configured LAN interface is available."
     check_missing_segments
     if [[ "$NETWORK_MODE" == "bridge" ]]; then
         ip link show dev "$WIFI_IF" >/dev/null 2>&1 || die "Wireless interface not found: $WIFI_IF"
@@ -2478,8 +2583,11 @@ remove_segment() {
             break
         fi
     done
-    (( index >= 1 )) ||
-        die "$iface is not a removable Ethernet segment. The Wi-Fi segment cannot be removed."
+    local first_removable=1
+    [[ "$ACCESS_MODE" != "wired" ]] || first_removable=0
+    (( index >= first_removable )) ||
+        die "$iface is not a removable Ethernet segment. The primary Wi-Fi segment cannot be removed."
+    (( ${#SEGMENT_IFACES[@]} > 1 )) || die "At least one routed LAN segment must remain configured."
 
     read -r -p "Remove routed segment $iface and exclude it from automatic discovery? [y/N] " answer
     [[ "${answer:-}" =~ ^[Yy]$ ]] || {
@@ -2518,10 +2626,13 @@ remove_segment() {
     done
     DHCP_RESERVATIONS=("${remaining_reservations[@]}")
 
-    SEGMENT_NAMES=("Wi-Fi")
-    for ((i = 1; i < ${#SEGMENT_IFACES[@]}; i++)); do
-        SEGMENT_NAMES+=("Ethernet $i")
-    done
+    SEGMENT_NAMES=()
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then
+        SEGMENT_NAMES=("Wi-Fi")
+        for ((i = 1; i < ${#SEGMENT_IFACES[@]}; i++)); do SEGMENT_NAMES+=("Ethernet $i"); done
+    else
+        for ((i = 0; i < ${#SEGMENT_IFACES[@]}; i++)); do SEGMENT_NAMES+=("Ethernet $((i + 1))"); done
+    fi
 
     read -r -a excluded_ifaces <<< "${AUTO_UP_EXCLUDE//,/ }"
     for excluded in "${excluded_ifaces[@]}"; do
