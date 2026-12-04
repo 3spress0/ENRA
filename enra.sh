@@ -2855,42 +2855,46 @@ refresh() {
     require_root refresh
     require_systemd
     load_config
-    command -v hostapd >/dev/null 2>&1 || die "hostapd is missing. Run sudo enra setup."
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then
+        command -v hostapd >/dev/null 2>&1 || die "hostapd is missing. Run sudo enra setup."
+    fi
     if [[ "$NETWORK_MODE" == "routed" ]]; then
         command -v dnsmasq >/dev/null 2>&1 || die "dnsmasq is missing. Run sudo enra setup."
     fi
 
     install_services
-    systemctl unmask enra-devices.service enra-network.service enra-ap.service enra-hotplug-scan.service enra-link-monitor.service
-    if [[ "$NETWORK_MODE" == "routed" ]]; then
-        systemctl unmask enra-dnsmasq.service
-    fi
-    systemctl daemon-reload
-    systemctl enable enra-devices.service enra-network.service enra-ap.service enra-hotplug-scan.service enra-link-monitor.service
-    if [[ "$NETWORK_MODE" == "routed" ]]; then
-        systemctl enable enra-dnsmasq.service
+    systemctl unmask enra-devices.service enra-network.service enra-hotplug-scan.service enra-link-monitor.service
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then
+        systemctl unmask enra-ap.service
     else
-        systemctl disable enra-dnsmasq.service >/dev/null 2>&1 || true
+        systemctl disable --now enra-ap.service >/dev/null 2>&1 || true
     fi
+    if [[ "$NETWORK_MODE" == "routed" ]]; then systemctl unmask enra-dnsmasq.service; fi
+    systemctl daemon-reload
+    local -a enable_units=(enra-devices.service enra-network.service enra-hotplug-scan.service enra-link-monitor.service)
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then enable_units+=(enra-ap.service); fi
+    if [[ "$NETWORK_MODE" == "routed" ]]; then enable_units+=(enra-dnsmasq.service); fi
+    systemctl enable "${enable_units[@]}"
+    if [[ "$NETWORK_MODE" != "routed" ]]; then systemctl disable enra-dnsmasq.service >/dev/null 2>&1 || true; fi
     systemctl restart enra-devices.service
     if ! configured_interfaces_ready; then
-        rm -f /run/enra/wifi-ready
+        rm -f "$READY_MARKER"
         systemctl stop enra-hotplug-scan.service enra-dnsmasq.service enra-ap.service enra-network.service 2>/dev/null || true
-        warn "ENRA files and systemd units were updated, but networking is waiting for the Wi-Fi adapter."
-        warn "Connect the adapter or restore VM USB/network passthrough. The link monitor will start ENRA automatically when it appears."
+        warn "ENRA files and systemd units were updated, but networking is waiting for a configured LAN interface."
+        warn "Connect or restore the configured Ethernet network interface. The link monitor will start ENRA automatically when it appears."
         systemctl start enra-link-monitor.service
         return 0
     fi
     systemctl restart enra-network.service
-    systemctl reset-failed enra-ap.service 2>/dev/null || true
-    systemctl restart enra-ap.service
-    wait_for_ap_mode "$WIFI_IF" ||
-        die "ENRA hostapd did not put $WIFI_IF into AP mode. Inspect: journalctl -u enra-ap.service -n 60 --no-pager"
-    if [[ "$NETWORK_MODE" == "routed" ]]; then
-        systemctl restart enra-dnsmasq.service
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then
+        systemctl reset-failed enra-ap.service 2>/dev/null || true
+        systemctl restart enra-ap.service
+        wait_for_ap_mode "$WIFI_IF" ||
+            die "ENRA hostapd did not put $WIFI_IF into AP mode. Inspect: journalctl -u enra-ap.service -n 60 --no-pager"
     fi
+    if [[ "$NETWORK_MODE" == "routed" ]]; then systemctl restart enra-dnsmasq.service; fi
     mkdir -p /run/enra
-    touch /run/enra/wifi-ready
+    touch "$READY_MARKER"
     systemctl start enra-link-monitor.service
     systemctl restart enra-hotplug-scan.service ||
         warn "Automatic NIC scan failed. Inspect journalctl -u enra-hotplug-scan.service."
