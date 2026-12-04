@@ -1431,65 +1431,74 @@ setup_full() {
             PREVIOUS_SEGMENT_NETWORKS=("${SEGMENT_NETWORKS[@]}")
         fi
     fi
-    command -v iw >/dev/null 2>&1 || die "iw is required."
-    command -v hostapd >/dev/null 2>&1 || die "hostapd is required."
     command -v ip >/dev/null 2>&1 || die "iproute2 is required."
-    local usb_list
-    usb_list="$(lsusb 2>/dev/null || true)"
-    if discover_driver "$usb_list"; then
-        :
-    else
-        local driver_result=$?
-        if [[ "$driver_result" -eq 2 ]]; then
-            warn "ENRA setup paused because a kernel update is required. Reboot and run './enra.sh setup' again."
+    choose_access_mode
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then
+        command -v iw >/dev/null 2>&1 || die "iw is required for Wi-Fi access-point mode."
+        command -v hostapd >/dev/null 2>&1 || die "hostapd is required for Wi-Fi access-point mode."
+        local usb_list
+        usb_list="$(lsusb 2>/dev/null || true)"
+        if discover_driver "$usb_list"; then
+            :
         else
-            warn "ENRA prerequisites are installed, but setup is not configured. Rerun './enra.sh setup' after resolving the wireless interface."
+            local driver_result=$?
+            if [[ "$driver_result" -eq 2 ]]; then
+                warn "ENRA setup paused because a kernel update is required. Reboot and run './enra.sh setup' again."
+            else
+                warn "ENRA Wi-Fi setup is not configured. Choose wired Ethernet mode or resolve the wireless interface."
+            fi
+            return 0
         fi
-        return 0
+        choose_wireless_interface
+        choose_network_mode
+        configure_interfaces
+    else
+        configure_wired_interfaces
     fi
-    choose_wireless_interface
-    choose_network_mode
-    configure_interfaces
     if [[ "$NETWORK_MODE" == "routed" ]]; then
         install_packages routed
         if systemctl is-active --quiet dnsmasq.service; then
             die "dnsmasq.service became active during package installation. Stop and inspect that service before running ENRA routed mode."
         fi
     fi
-    configure_radio
-    configure_security
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then
+        configure_radio
+        configure_security
+    fi
     release_previous_bridge_for_routed_mode
     write_configuration
     configure_network_manager
     configure_networkd_unmanaged
     install_services
-    # Only ENRA-owned units are managed here. Debian may intentionally mask
-    # the vendor hostapd.service; ENRA runs hostapd directly via enra-ap.service.
-    systemctl unmask enra-devices.service enra-network.service enra-ap.service enra-hotplug-scan.service enra-link-monitor.service
-    if [[ "$NETWORK_MODE" == "routed" ]]; then
-        systemctl unmask enra-dnsmasq.service
-    fi
+    # ENRA owns these units; the AP unit exists only in Wi-Fi access mode.
+    systemctl unmask enra-devices.service enra-network.service enra-hotplug-scan.service enra-link-monitor.service
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then systemctl unmask enra-ap.service; fi
+    if [[ "$NETWORK_MODE" == "routed" ]]; then systemctl unmask enra-dnsmasq.service; fi
     systemctl daemon-reload
     log "Enabling ENRA services..."
-    systemctl enable enra-devices.service enra-network.service enra-ap.service enra-hotplug-scan.service enra-link-monitor.service
-    if [[ "$NETWORK_MODE" == "routed" ]]; then
-        systemctl enable enra-dnsmasq.service
-    else
+    local -a enable_units=(enra-devices.service enra-network.service enra-hotplug-scan.service enra-link-monitor.service)
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then enable_units+=(enra-ap.service); else
+        systemctl disable --now enra-ap.service >/dev/null 2>&1 || true
+    fi
+    if [[ "$NETWORK_MODE" == "routed" ]]; then enable_units+=(enra-dnsmasq.service); else
         systemctl disable enra-dnsmasq.service >/dev/null 2>&1 || true
     fi
+    systemctl enable "${enable_units[@]}"
     log "Bringing detected network interfaces up..."
     systemctl restart enra-devices.service || die "Could not bring network interfaces up. Check journalctl -u enra-devices.service."
     log "Starting ENRA network service..."
     systemctl restart enra-network.service || die "Network setup failed. Check journalctl -u enra-network.service."
-    log "Starting ENRA access point service..."
-    systemctl reset-failed enra-ap.service 2>/dev/null || true
-    systemctl restart enra-ap.service || {
-        journalctl -u enra-ap.service -n 60 --no-pager || true
-        die "ENRA could not start hostapd. The AP-mode compatibility test or the driver startup failed."
-    }
-    if ! wait_for_ap_mode "$WIFI_IF"; then
-        journalctl -u enra-ap.service -n 60 --no-pager || true
-        die "hostapd started without putting $WIFI_IF into AP mode. Setup was stopped instead of reporting a false success."
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then
+        log "Starting ENRA access point service..."
+        systemctl reset-failed enra-ap.service 2>/dev/null || true
+        systemctl restart enra-ap.service || {
+            journalctl -u enra-ap.service -n 60 --no-pager || true
+            die "ENRA could not start hostapd. The AP-mode compatibility test or the driver startup failed."
+        }
+        if ! wait_for_ap_mode "$WIFI_IF"; then
+            journalctl -u enra-ap.service -n 60 --no-pager || true
+            die "hostapd started without putting $WIFI_IF into AP mode. Setup was stopped instead of reporting a false success."
+        fi
     fi
     if [[ "$NETWORK_MODE" == "routed" ]]; then
         log "Starting ENRA DHCP/DNS service..."
@@ -1497,23 +1506,26 @@ setup_full() {
             journalctl -u enra-dnsmasq.service -n 60 --no-pager || true
             die "ENRA DHCP/DNS service failed."
         }
-    else
-        systemctl disable enra-dnsmasq.service >/dev/null 2>&1 || true
     fi
     mkdir -p /run/enra
-    touch /run/enra/wifi-ready
+    touch "$READY_MARKER"
     systemctl start enra-link-monitor.service || warn "ENRA link monitor could not start; manual service recovery will still work."
     log "Scanning for additional Ethernet interfaces..."
     systemctl restart enra-hotplug-scan.service ||
         warn "Automatic NIC scan failed. Inspect journalctl -u enra-hotplug-scan.service."
     success "ENRA setup completed."
-    printf 'Mode: %s\nWireless interface: %s\nSSID: %s\nBand/channel: %s GHz / %s\nSecurity: %s\n' \
-        "$NETWORK_MODE" "$WIFI_IF" "$SSID" "$BAND" "$CHANNEL" "$SECURITY"
-    printf '\nConnect your devices to "%s" with the Wi-Fi password you entered during setup.\n' "$SSID"
-    if [[ "$NETWORK_MODE" == "bridge" ]]; then
-        printf 'Your existing router continues to provide IP addresses and network access.\n'
+    printf 'Network mode: %s\nAccess mode: %s\nUpstream: %s\n' "$NETWORK_MODE" "$ACCESS_MODE" "$UPLINK_IF"
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then
+        printf 'Wireless interface: %s\nSSID: %s\nBand/channel: %s GHz / %s\nSecurity: %s\n' "$WIFI_IF" "$SSID" "$BAND" "$CHANNEL" "$SECURITY"
+        printf '\nConnect your devices to "%s" with the Wi-Fi password you entered during setup.\n' "$SSID"
+        if [[ "$NETWORK_MODE" == "bridge" ]]; then
+            printf 'Your existing router continues to provide IP addresses and network access.\n'
+        else
+            printf 'ENRA provides device addresses and routing for the Wi-Fi network (%s).\n' "$AP_NETWORK"
+        fi
     else
-        printf 'ENRA provides device addresses and routing for the Wi-Fi network (%s).\n' "$AP_NETWORK"
+        printf '\nNo Wi-Fi radio is used. Connect client devices to the configured Ethernet LAN port(s).\n'
+        printf 'ENRA provides DHCP, DNS, IPv4 routing, NAT and segment isolation on those ports.\n'
     fi
     printf 'Run "sudo enra status" to check ENRA, or "sudo enra logs" when something is not working.\n'
     if [[ "$NETWORK_MODE" == "routed" ]]; then
@@ -1524,7 +1536,8 @@ setup_full() {
                 "${SEGMENT_GATEWAYS[$i]}" "${SEGMENT_NETWORKS[$i]}"
         done
     fi
-    printf 'ENRA services: enra-devices.service, enra-network.service, enra-ap.service'
+    printf 'ENRA services: enra-devices.service, enra-network.service'
+    [[ "$ACCESS_MODE" != "wifi" ]] || printf ', enra-ap.service'
     [[ "$NETWORK_MODE" != "routed" ]] || printf ', enra-dnsmasq.service'
     printf '\nRun "enra status" to inspect service health.\n'
 }
