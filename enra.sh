@@ -475,6 +475,7 @@ resolve_wired_segment_interfaces() {
 
     local class_net="${ENRA_SYS_CLASS_NET:-/sys/class/net}"
     local i j first_segment_index=0 old_iface expected_mac current_mac iface_path iface candidate candidate_type used changed=no
+    local -a released_ifaces=()
     [[ "$ACCESS_MODE" != "wifi" ]] || first_segment_index=1
     for ((i = first_segment_index; i < ${#SEGMENT_IFACES[@]}; i++)); do
         old_iface="${SEGMENT_IFACES[$i]}"
@@ -523,7 +524,10 @@ resolve_wired_segment_interfaces() {
             SEGMENT_IFACES[$i]="$candidate"
             ENRA_INTERFACE_REBOUND=yes
             changed=yes
-            [[ -z "$old_iface" || "$old_iface" == "$candidate" ]] || rm -f "/etc/systemd/network/00-enra-$old_iface.network"
+            if [[ -n "$old_iface" && "$old_iface" != "$candidate" ]]; then
+                rm -f "/etc/systemd/network/00-enra-$old_iface.network"
+                released_ifaces+=("$old_iface")
+            fi
             log "Rebound ${SEGMENT_NAMES[$i]} to adapter $candidate ($expected_mac)."
         elif [[ -d "$class_net/$old_iface" ]]; then
             warn "Refusing to use $old_iface for ${SEGMENT_NAMES[$i]}: its MAC does not match the saved adapter $expected_mac, and the saved adapter is not present."
@@ -538,9 +542,9 @@ resolve_wired_segment_interfaces() {
         write_dnsmasq_config || { warn "Could not update DHCP/DNS bindings after wired LAN adapter recovery."; return 1; }
         configure_network_manager
         configure_networkd_unmanaged
-        if [[ -n "$old_iface" && "$old_iface" != "${SEGMENT_IFACES[$i]}" ]]; then
+        for old_iface in "${released_ifaces[@]}"; do
             release_interface_to_network_manager "$old_iface"
-        fi
+        done
     fi
     return 0
 }
