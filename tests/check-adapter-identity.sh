@@ -24,6 +24,9 @@ interface_type_label() {
 }
 save_main_config() { SAVED=yes; }
 write_dnsmasq_config() { DNSMASQ_WRITTEN=yes; }
+release_interface_to_network_manager() {
+    printf '%s\n' "$1" >> "$ENRA_TEST_RELEASED"
+}
 configure_network_manager() { :; }
 configure_networkd_unmanaged() { :; }
 log() { :; }
@@ -41,11 +44,6 @@ awk '
     active && /^}/ { exit }
 ' "$ENRA_SCRIPT" >> "$TMP_DIR/helpers.sh"
 
-awk '
-    /^release_interface_to_network_manager\(\) \{/ { active = 1 }
-    active { print }
-    active && /^}/ { exit }
-' "$ENRA_SCRIPT" >> "$TMP_DIR/helpers.sh"
 
 awk '
     /^resolve_uplink_interface\(\) \{/ { active = 1 }
@@ -59,14 +57,7 @@ awk '
     active && /^}/ { exit }
 ' "$ENRA_SCRIPT" >> "$TMP_DIR/helpers.sh"
 
-mkdir -p "$TMP_DIR/bin"
-cat > "$TMP_DIR/bin/nmcli" <<'NMCLI'
-#!/usr/bin/env bash
-printf '%s\n' "$3" >> "$ENRA_TEST_RELEASED"
-NMCLI
-chmod +x "$TMP_DIR/bin/nmcli"
 export ENRA_TEST_RELEASED="$TMP_DIR/released-ifaces"
-export PATH="$TMP_DIR/bin:$PATH"
 source "$TMP_DIR/helpers.sh"
 
 make_nic() {
