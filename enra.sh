@@ -462,11 +462,12 @@ resolve_uplink_interface() {
 }
 
 resolve_wired_segment_interfaces() {
-    [[ "$ACCESS_MODE" == "wired" && "$NETWORK_MODE" == "routed" ]] || return 0
+    [[ "$NETWORK_MODE" == "routed" ]] || return 0
 
     local class_net="${ENRA_SYS_CLASS_NET:-/sys/class/net}"
-    local i j old_iface expected_mac current_mac iface_path iface candidate candidate_type used changed=no
-    for ((i = 0; i < ${#SEGMENT_IFACES[@]}; i++)); do
+    local i j first_segment_index=0 old_iface expected_mac current_mac iface_path iface candidate candidate_type used changed=no
+    [[ "$ACCESS_MODE" != "wifi" ]] || first_segment_index=1
+    for ((i = first_segment_index; i < ${#SEGMENT_IFACES[@]}; i++)); do
         old_iface="${SEGMENT_IFACES[$i]}"
         expected_mac="${SEGMENT_MACS[$i]:-}"
         current_mac=""
@@ -493,11 +494,12 @@ resolve_wired_segment_interfaces() {
         for iface_path in "$class_net"/*; do
             [[ -d "$iface_path" ]] || continue
             iface="${iface_path##*/}"
-            [[ "$iface" != "lo" && "$iface" != "$BRIDGE_IF" && "$iface" != "$UPLINK_IF" ]] || continue
+            [[ "$iface" != "lo" && "$iface" != "$BRIDGE_IF" && "$iface" != "$UPLINK_IF" && "$iface" != "$WIFI_IF" ]] || continue
             candidate_type="$(interface_type_label "$iface")"
             [[ "$candidate_type" == "Wired" ]] || continue
             current_mac="$(interface_mac "$iface" 2>/dev/null || true)"
             [[ -n "$current_mac" && "$current_mac" == "$expected_mac" ]] || continue
+            [[ -z "${UPLINK_MAC:-}" || "$current_mac" != "$UPLINK_MAC" ]] || continue
 
             used=no
             for ((j = 0; j < ${#SEGMENT_IFACES[@]}; j++)); do
@@ -533,10 +535,10 @@ resolve_wired_segment_interfaces() {
 
 resolve_configured_interfaces() {
     local wifi_ready=yes uplink_ready=yes
+    resolve_wired_segment_interfaces || wifi_ready=no
     if [[ "$ACCESS_MODE" == "wifi" ]]; then
         resolve_wireless_interface || wifi_ready=no
     else
-        resolve_wired_segment_interfaces || wifi_ready=no
         local iface found_segment=no
         for iface in "${SEGMENT_IFACES[@]}"; do
             if [[ -d "/sys/class/net/$iface" ]]; then found_segment=yes; break; fi
@@ -1753,9 +1755,7 @@ hotplug_add() (
     flock -w 60 9 || die "Timed out waiting for another ENRA interface update."
 
     load_config
-    if [[ "$ACCESS_MODE" == "wired" ]]; then
-        resolve_wired_segment_interfaces || return 0
-    fi
+    resolve_wired_segment_interfaces || return 0
     if [[ "$force" != "yes" ]]; then
         if ! systemctl is-active --quiet enra-link-monitor.service; then
             log "ENRA is stopped; ignoring automatic interface event."
