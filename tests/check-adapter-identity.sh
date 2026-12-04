@@ -27,7 +27,10 @@ configure_networkd_unmanaged() { :; }
 log() { :; }
 warn() { :; }
 success() { :; }
-rm() { :; }
+rm() {
+    if [[ "$1" == "-f" && "$2" == /etc/systemd/network/00-enra-* ]]; then return 0; fi
+    command rm "$@"
+}
 HELPERS
 
 awk '
