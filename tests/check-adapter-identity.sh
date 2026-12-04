@@ -13,6 +13,7 @@ UPLINK_MAC=""
 WIFI_IF=""
 BRIDGE_IF="br-enra"
 NETWORK_MODE="routed"
+ACCESS_MODE="wired"
 ENRA_INTERFACE_REBOUND=no
 
 ip() {
@@ -22,6 +23,7 @@ interface_type_label() {
     [[ -e "$ENRA_SYS_CLASS_NET/$1/device" ]] && printf 'Wired' || printf 'Unknown'
 }
 save_main_config() { SAVED=yes; }
+write_dnsmasq_config() { DNSMASQ_WRITTEN=yes; }
 configure_network_manager() { :; }
 configure_networkd_unmanaged() { :; }
 log() { :; }
