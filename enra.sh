@@ -472,6 +472,8 @@ resolve_configured_interfaces() {
     if [[ "$uplink_ready" != "yes" ]]; then
         if [[ "$NETWORK_MODE" == "bridge" ]]; then
             warn "Bridge mode is degraded: Wi-Fi remains available, but its Ethernet uplink is disconnected."
+        elif [[ "$ACCESS_MODE" == "wired" ]]; then
+            warn "Routed mode is degraded: local wired LAN segments remain available, but the upstream interface is unavailable."
         else
             warn "Routed mode is degraded: local Wi-Fi remains available, but the upstream interface is unavailable."
         fi
