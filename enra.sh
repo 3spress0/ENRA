@@ -3530,7 +3530,7 @@ ACTION="${1:-help}"
 case "$ACTION" in
     setup) setup "${@:2}" ;;
     status) status ;;
-    devices) devices ;;
+    devices) devices "${@:2}" ;;
     doctor) validate ;;
     dhcp) setup_dhcp "${@:2}" ;;
 
