@@ -1897,8 +1897,8 @@ reconcile() (
     load_config
     ENRA_INTERFACE_REBOUND=no
     if ! configured_interfaces_ready; then
-        rm -f /run/enra/wifi-ready
-        warn "ENRA is degraded: required wireless hardware is unavailable (or the bridge uplink is missing). Stopping only dependent ENRA services."
+        rm -f "$READY_MARKER"
+        warn "ENRA is degraded: a configured LAN interface is unavailable. Stopping only dependent ENRA services."
         systemctl stop enra-hotplug-scan.service enra-dnsmasq.service enra-ap.service enra-network.service 2>/dev/null || true
         return 0
     fi
@@ -1911,13 +1911,48 @@ reconcile() (
     fi
 
     local restart_stack=no
-    if [[ ! -f /run/enra/wifi-ready || "$ENRA_INTERFACE_REBOUND" == "yes" ]]; then
+    if [[ ! -f "$READY_MARKER" || "$ENRA_INTERFACE_REBOUND" == "yes" ]]; then
         restart_stack=yes
     fi
 
     systemctl start enra-devices.service || warn "Could not start ENRA device bring-up service."
+
+    if [[ "$ACCESS_MODE" == "wired" ]]; then
+        systemctl reset-failed enra-network.service enra-dnsmasq.service enra-hotplug-scan.service 2>/dev/null || true
+        if [[ "$restart_stack" == "yes" ]] && systemctl is-active --quiet enra-network.service; then
+            systemctl restart enra-network.service || {
+                rm -f "$READY_MARKER"
+                warn "ENRA wired network configuration could not restart. Inspect 'enra logs'."
+                return 0
+            }
+        elif ! systemctl is-active --quiet enra-network.service; then
+            systemctl start enra-network.service || {
+                rm -f "$READY_MARKER"
+                warn "ENRA wired network configuration could not start. Inspect 'enra logs'."
+                return 0
+            }
+        fi
+        if [[ "$NETWORK_MODE" == "routed" ]]; then
+            if [[ "$restart_stack" == "yes" ]] && systemctl is-active --quiet enra-dnsmasq.service; then
+                systemctl restart enra-dnsmasq.service || warn "ENRA DHCP/DNS could not restart after a wired interface change."
+            elif ! systemctl is-active --quiet enra-dnsmasq.service; then
+                systemctl start enra-dnsmasq.service || warn "ENRA DHCP/DNS could not start. Inspect 'enra logs'."
+            fi
+        fi
+        mkdir -p /run/enra
+        touch "$READY_MARKER"
+        if ! systemctl is-active --quiet enra-hotplug-scan.service; then
+            systemctl start enra-hotplug-scan.service || warn "ENRA NIC integration scan could not start."
+        fi
+        if [[ -n "$UPLINK_IF" && -r "/sys/class/net/$UPLINK_IF/carrier" &&
+              "$(cat "/sys/class/net/$UPLINK_IF/carrier" 2>/dev/null || echo 0)" != "1" ]]; then
+            warn "Upstream Ethernet link is down. Wired ENRA segments remain available locally."
+        fi
+        return 0
+    fi
+
     ip link set dev "$WIFI_IF" up || {
-        rm -f /run/enra/wifi-ready
+        rm -f "$READY_MARKER"
         warn "Could not bring Wi-Fi interface $WIFI_IF up. Waiting for the next device event."
         return 0
     }
@@ -1928,37 +1963,37 @@ reconcile() (
     fi
     if [[ "$restart_stack" == "yes" ]] && systemctl is-active --quiet enra-network.service; then
         systemctl restart enra-network.service || {
-            rm -f /run/enra/wifi-ready
+            rm -f "$READY_MARKER"
             warn "ENRA network configuration could not restart after an adapter change. Inspect 'enra logs'."
             return 0
         }
     elif ! systemctl is-active --quiet enra-network.service; then
         systemctl start enra-network.service || {
-            rm -f /run/enra/wifi-ready
+            rm -f "$READY_MARKER"
             warn "ENRA network configuration could not start. Inspect 'enra logs'."
             return 0
         }
     fi
     if [[ "$restart_stack" == "yes" ]] && systemctl is-active --quiet enra-ap.service; then
         systemctl restart enra-ap.service || {
-            rm -f /run/enra/wifi-ready
+            rm -f "$READY_MARKER"
             warn "ENRA access point could not restart after an adapter change. Inspect 'enra logs'."
             return 0
         }
     elif ! systemctl is-active --quiet enra-ap.service; then
         if systemctl is-failed --quiet enra-ap.service; then
-            rm -f /run/enra/wifi-ready
+            rm -f "$READY_MARKER"
             warn "ENRA access point is in a failed state. Automatic retries are paused to prevent a restart loop. Fix the driver/interface issue, then run 'sudo enra start' to retry manually."
             return 0
         fi
         systemctl start enra-ap.service || {
-            rm -f /run/enra/wifi-ready
+            rm -f "$READY_MARKER"
             warn "ENRA access point could not start. Inspect 'enra logs'."
             return 0
         }
     fi
     if ! wait_for_ap_mode "$WIFI_IF"; then
-        rm -f /run/enra/wifi-ready
+        rm -f "$READY_MARKER"
         warn "ENRA hostapd is not operating in AP mode on $WIFI_IF. Automatic startup is paused; inspect 'enra logs'."
         return 0
     fi
@@ -1970,7 +2005,7 @@ reconcile() (
         fi
     fi
     mkdir -p /run/enra
-    touch /run/enra/wifi-ready
+    touch "$READY_MARKER"
     if ! systemctl is-active --quiet enra-hotplug-scan.service; then
         systemctl start enra-hotplug-scan.service || warn "ENRA NIC integration scan could not start."
     fi
