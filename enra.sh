@@ -654,6 +654,7 @@ choose_interface() {
         [[ -d "$path" ]] || continue
         iface="${path##*/}"
         [[ "$iface" != "lo" && "$iface" != "$WIFI_IF" && "$iface" != "$BRIDGE_IF" ]] || continue
+        [[ "$exclude_uplink" != "yes" || "$iface" != "$UPLINK_IF" ]] || continue
         kind="$(interface_type_label "$iface")"
         if [[ "$protect_default" == "yes" || "$require_wired" == "yes" ]]; then
             [[ "$kind" == "Wired" ]] || continue
@@ -1807,7 +1808,7 @@ hotplug_add() (
     if [[ "$ACCESS_MODE" == "wired" ]]; then
         SEGMENT_NAMES+=("Ethernet $((index + 1))")
     else
-        SEGMENT_NAMES+=("Ethernet $((index + 1))")
+        SEGMENT_NAMES+=("Ethernet $index")
     fi
     SEGMENT_GATEWAYS+=("$gateway")
     SEGMENT_PREFIXES+=("$prefix")
