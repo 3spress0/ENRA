@@ -2,7 +2,7 @@ name: Validate ENRA
 
 on:
   push:
-    branches: [main]
+    branches: [main, feature/wired-only-mode]
   pull_request:
     branches: [main]
 
