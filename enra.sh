@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-readonly ENRA_VERSION="0.10.1"
+readonly ENRA_VERSION="0.10.2"
 readonly CONFIG_DIR="${ENRA_CONFIG_DIR:-/etc/enra}"
 readonly CONFIG_FILE="${ENRA_CONFIG_FILE:-$CONFIG_DIR/enra.conf}"
 readonly HOSTAPD_FILE="${ENRA_HOSTAPD_FILE:-$CONFIG_DIR/hostapd.conf}"
@@ -55,6 +55,12 @@ load_config() {
     local config_migrated=no
     # shellcheck source=/etc/enra/enra.conf
     source "$CONFIG_FILE"
+    ACCESS_MODE="${ACCESS_MODE:-wifi}"
+    case "$ACCESS_MODE" in wifi|wired) ;; *) die "ACCESS_MODE must be wifi or wired." ;; esac
+    [[ "$ACCESS_MODE" != "wired" || "$NETWORK_MODE" == "routed" ]] || die "Wired-only access requires Routed network mode."
+    READY_MARKER="/run/enra/wifi-ready"
+    [[ "$ACCESS_MODE" != "wired" ]] || READY_MARKER="/run/enra/network-ready"
+    WIFI_IF="${WIFI_IF:-}"
     WIFI_MAC="${WIFI_MAC:-}"
     UPLINK_MAC="${UPLINK_MAC:-}"
     if [[ -z "${BRIDGE_ADDRESSES+x}" ]]; then
@@ -82,15 +88,20 @@ load_config() {
         DHCP_RESERVATIONS=()
     fi
 
-    # Migrate existing single-Wi-Fi routed configurations in memory.
+    # Migrate existing routed configurations in memory.
     if [[ "$NETWORK_MODE" == "routed" && -z "${SEGMENT_IFACES+x}" ]]; then
-        SEGMENT_IFACES=("$WIFI_IF")
-        SEGMENT_NAMES=("Wi-Fi")
-        SEGMENT_GATEWAYS=("$AP_GATEWAY")
-        SEGMENT_PREFIXES=("$AP_PREFIX")
-        SEGMENT_NETWORKS=("$AP_NETWORK")
-        SEGMENT_DHCP_STARTS=("$DHCP_START")
-        SEGMENT_DHCP_ENDS=("$DHCP_END")
+        if [[ "$ACCESS_MODE" == "wired" ]]; then
+            SEGMENT_IFACES=() SEGMENT_NAMES=() SEGMENT_GATEWAYS=()
+            SEGMENT_PREFIXES=() SEGMENT_NETWORKS=() SEGMENT_DHCP_STARTS=() SEGMENT_DHCP_ENDS=()
+        else
+            SEGMENT_IFACES=("$WIFI_IF")
+            SEGMENT_NAMES=("Wi-Fi")
+            SEGMENT_GATEWAYS=("$AP_GATEWAY")
+            SEGMENT_PREFIXES=("$AP_PREFIX")
+            SEGMENT_NETWORKS=("$AP_NETWORK")
+            SEGMENT_DHCP_STARTS=("$DHCP_START")
+            SEGMENT_DHCP_ENDS=("$DHCP_END")
+        fi
     fi
     if [[ "$NETWORK_MODE" == "routed" && -z "${SEGMENT_MACS+x}" ]]; then
         SEGMENT_MACS=()
@@ -125,8 +136,9 @@ install_packages() {
         apt:base)
             export DEBIAN_FRONTEND=noninteractive
             apt-get update
-            apt-get install -y hostapd iw rfkill iproute2 usbutils wireless-regdb python3
+            apt-get install -y iw iproute2 python3
             ;;
+        apt:wifi) apt-get install -y hostapd rfkill usbutils wireless-regdb ;;
         apt:routed) apt-get install -y dnsmasq-base nftables ;;
         apt:build)
             export DEBIAN_FRONTEND=noninteractive
@@ -141,7 +153,8 @@ install_packages() {
                 return 2
             }
             ;;
-        dnf:base) dnf install -y hostapd iw rfkill iproute usbutils python3 ;;
+        dnf:base) dnf install -y iw iproute python3 ;;
+        dnf:wifi) dnf install -y hostapd rfkill usbutils ;;
         dnf:routed) dnf install -y dnsmasq nftables ;;
         dnf:build)
             if dnf install -y gcc make bc dkms git "kernel-devel-$(uname -r)"; then
@@ -155,13 +168,15 @@ install_packages() {
                 return 2
             }
             ;;
-        pacman:base) pacman -Sy --needed --noconfirm hostapd iw rfkill iproute2 usbutils python ;;
+        pacman:base) pacman -Sy --needed --noconfirm iw iproute2 python ;;
+        pacman:wifi) pacman -S --needed --noconfirm hostapd rfkill usbutils wireless-regdb ;;
         pacman:routed) pacman -S --needed --noconfirm dnsmasq nftables ;;
         pacman:build) pacman -S --needed --noconfirm base-devel bc dkms git linux-headers ;;
         zypper:base)
             zypper --non-interactive refresh
-            zypper --non-interactive install --no-recommends hostapd iw rfkill iproute2 usbutils python3
+            zypper --non-interactive install --no-recommends iw iproute2 python3
             ;;
+        zypper:wifi) zypper --non-interactive install --no-recommends hostapd rfkill usbutils wireless-regdb ;;
         zypper:routed) zypper --non-interactive install --no-recommends dnsmasq nftables ;;
         zypper:build)
             if zypper --non-interactive install --no-recommends gcc make bc dkms git "kernel-devel-$(uname -r)"; then
@@ -228,8 +243,16 @@ wait_for_ap_mode() {
 
 interface_mac() {
     local iface="$1"
-    [[ -r "/sys/class/net/$iface/address" ]] || return 1
-    tr '[:upper:]' '[:lower:]' < "/sys/class/net/$iface/address"
+    local class_net="${ENRA_SYS_CLASS_NET:-/sys/class/net}"
+    [[ -r "$class_net/$iface/address" ]] || return 1
+    tr '[:upper:]' '[:lower:]' < "$class_net/$iface/address"
+}
+
+release_interface_to_network_manager() {
+    local iface="$1"
+    [[ -n "$iface" ]] || return 0
+    command -v nmcli >/dev/null 2>&1 || return 0
+    nmcli device set "$iface" managed yes >/dev/null 2>&1 || true
 }
 
 replace_interface_directive() {
@@ -323,16 +346,20 @@ resolve_wireless_interface() {
 
     if [[ -n "$WIFI_IF" ]] && iw dev "$WIFI_IF" info >/dev/null 2>&1 && supports_ap_mode "$WIFI_IF"; then
         mac="$(interface_mac "$WIFI_IF" 2>/dev/null || true)"
-        if [[ -n "$mac" && ( "$mac" != "${WIFI_MAC:-}" || ( "$NETWORK_MODE" == "routed" && "$mac" != "${SEGMENT_MACS[0]:-}" ) ) ]]; then
-            [[ -z "${WIFI_MAC:-}" ]] || ENRA_INTERFACE_REBOUND=yes
-            WIFI_MAC="$mac"
-            if [[ "$NETWORK_MODE" == "routed" ]]; then
-                SEGMENT_MACS[0]="$mac"
+        if [[ -n "${WIFI_MAC:-}" && "$mac" != "$WIFI_MAC" ]]; then
+            warn "Configured Wi-Fi interface name $WIFI_IF now refers to a different adapter (${mac:-MAC unavailable}). Searching for the saved adapter $WIFI_MAC."
+        else
+            if [[ -n "$mac" && ( "$mac" != "${WIFI_MAC:-}" || ( "$NETWORK_MODE" == "routed" && "$mac" != "${SEGMENT_MACS[0]:-}" ) ) ]]; then
+                [[ -z "${WIFI_MAC:-}" ]] || ENRA_INTERFACE_REBOUND=yes
+                WIFI_MAC="$mac"
+                if [[ "$NETWORK_MODE" == "routed" ]]; then
+                    SEGMENT_MACS[0]="$mac"
+                fi
+                save_main_config
+                log "Saved Wi-Fi adapter identity: $WIFI_IF ($WIFI_MAC)."
             fi
-            save_main_config
-            log "Saved Wi-Fi adapter identity: $WIFI_IF ($WIFI_MAC)."
+            return 0
         fi
-        return 0
     fi
 
     if [[ -n "${WIFI_MAC:-}" ]]; then
@@ -387,21 +414,26 @@ resolve_wireless_interface() {
     save_main_config
     configure_network_manager
     configure_networkd_unmanaged
+    [[ "$old_iface" == "$candidate" ]] || release_interface_to_network_manager "$old_iface"
     success "Bound ENRA to detected Wi-Fi adapter $WIFI_IF ($WIFI_MAC)."
     return 0
 }
 
 resolve_uplink_interface() {
     local old_iface="$UPLINK_IF" iface candidate="" candidate_type mac iface_path
+    local class_net="${ENRA_SYS_CLASS_NET:-/sys/class/net}"
+
     if [[ -n "$UPLINK_IF" ]] && ip link show dev "$UPLINK_IF" >/dev/null 2>&1; then
         mac="$(interface_mac "$UPLINK_IF" 2>/dev/null || true)"
-        if [[ -n "$mac" && "$mac" != "${UPLINK_MAC:-}" ]]; then
-            [[ -z "${UPLINK_MAC:-}" ]] || ENRA_INTERFACE_REBOUND=yes
-            UPLINK_MAC="$mac"
-            save_main_config
-            log "Saved upstream adapter identity: $UPLINK_IF ($UPLINK_MAC)."
+        if [[ -z "${UPLINK_MAC:-}" || "$mac" == "$UPLINK_MAC" ]]; then
+            if [[ -n "$mac" && -z "${UPLINK_MAC:-}" ]]; then
+                UPLINK_MAC="$mac"
+                save_main_config
+                log "Saved upstream adapter identity: $UPLINK_IF ($UPLINK_MAC)."
+            fi
+            return 0
         fi
-        return 0
+        warn "Configured upstream interface name $UPLINK_IF now belongs to a different adapter (${mac:-MAC unavailable}). Searching for the saved adapter $UPLINK_MAC."
     fi
 
     [[ -n "${UPLINK_MAC:-}" ]] || {
@@ -409,7 +441,7 @@ resolve_uplink_interface() {
         return 1
     }
 
-    for iface_path in /sys/class/net/*; do
+    for iface_path in "$class_net"/*; do
         [[ -d "$iface_path" ]] || continue
         iface="${iface_path##*/}"
         [[ "$iface" != "lo" && "$iface" != "$BRIDGE_IF" && "$iface" != "$WIFI_IF" ]] || continue
@@ -423,7 +455,7 @@ resolve_uplink_interface() {
     done
 
     if [[ -z "$candidate" ]]; then
-        warn "The configured upstream adapter ($UPLINK_MAC) is not currently present."
+        warn "The saved upstream adapter ($UPLINK_MAC) is not currently present. Refusing to claim a different adapter; run 'enra setup' to choose a replacement."
         return 1
     fi
 
@@ -433,21 +465,115 @@ resolve_uplink_interface() {
     save_main_config
     configure_network_manager
     configure_networkd_unmanaged
+    [[ "$old_iface" == "$candidate" ]] || release_interface_to_network_manager "$old_iface"
     success "Rebound ENRA upstream to adapter $UPLINK_IF ($UPLINK_MAC)."
+    return 0
+}
+
+resolve_wired_segment_interfaces() {
+    [[ "$NETWORK_MODE" == "routed" ]] || return 0
+
+    local class_net="${ENRA_SYS_CLASS_NET:-/sys/class/net}"
+    local i j first_segment_index=0 old_iface expected_mac current_mac iface_path iface candidate candidate_type used changed=no
+    local -a released_ifaces=()
+    [[ "$ACCESS_MODE" != "wifi" ]] || first_segment_index=1
+    for ((i = first_segment_index; i < ${#SEGMENT_IFACES[@]}; i++)); do
+        old_iface="${SEGMENT_IFACES[$i]}"
+        expected_mac="${SEGMENT_MACS[$i]:-}"
+        current_mac=""
+        [[ ! -d "$class_net/$old_iface" ]] || current_mac="$(interface_mac "$old_iface" 2>/dev/null || true)"
+
+        if [[ -d "$class_net/$old_iface" ]]; then
+            if [[ -z "$expected_mac" ]]; then
+                if [[ -n "$current_mac" ]]; then
+                    SEGMENT_MACS[$i]="$current_mac"
+                    changed=yes
+                fi
+                continue
+            fi
+            [[ "$current_mac" != "$expected_mac" ]] || continue
+            warn "Configured LAN interface name $old_iface now belongs to a different adapter (${current_mac:-MAC unavailable}). Searching for the saved adapter $expected_mac."
+        fi
+
+        [[ -n "$expected_mac" ]] || {
+            warn "LAN interface $old_iface is unavailable and has no saved MAC identity; run 'enra setup' to select its replacement."
+            continue
+        }
+
+        candidate=""
+        for iface_path in "$class_net"/*; do
+            [[ -d "$iface_path" ]] || continue
+            iface="${iface_path##*/}"
+            [[ "$iface" != "lo" && "$iface" != "$BRIDGE_IF" && "$iface" != "$UPLINK_IF" && "$iface" != "$WIFI_IF" ]] || continue
+            candidate_type="$(interface_type_label "$iface")"
+            [[ "$candidate_type" == "Wired" ]] || continue
+            current_mac="$(interface_mac "$iface" 2>/dev/null || true)"
+            [[ -n "$current_mac" && "$current_mac" == "$expected_mac" ]] || continue
+            [[ -z "${UPLINK_MAC:-}" || "$current_mac" != "$UPLINK_MAC" ]] || continue
+
+            used=no
+            for ((j = 0; j < ${#SEGMENT_IFACES[@]}; j++)); do
+                [[ "$j" -eq "$i" || "${SEGMENT_IFACES[$j]}" != "$iface" ]] || used=yes
+            done
+            [[ "$used" == "no" ]] || continue
+            candidate="$iface"
+            break
+        done
+
+        if [[ -n "$candidate" ]]; then
+            SEGMENT_IFACES[$i]="$candidate"
+            ENRA_INTERFACE_REBOUND=yes
+            changed=yes
+            if [[ -n "$old_iface" && "$old_iface" != "$candidate" ]]; then
+                rm -f "/etc/systemd/network/00-enra-$old_iface.network"
+                released_ifaces+=("$old_iface")
+            fi
+            log "Rebound ${SEGMENT_NAMES[$i]} to adapter $candidate ($expected_mac)."
+        elif [[ -d "$class_net/$old_iface" ]]; then
+            warn "Refusing to use $old_iface for ${SEGMENT_NAMES[$i]}: its MAC does not match the saved adapter $expected_mac, and the saved adapter is not present."
+            return 1
+        else
+            warn "Saved LAN adapter $expected_mac for ${SEGMENT_NAMES[$i]} is not currently present; the segment will remain unavailable until it returns."
+        fi
+    done
+
+    if [[ "$changed" == "yes" ]]; then
+        save_main_config || { warn "Could not persist the recovered wired LAN adapter identities."; return 1; }
+        write_dnsmasq_config || { warn "Could not update DHCP/DNS bindings after wired LAN adapter recovery."; return 1; }
+        configure_network_manager
+        configure_networkd_unmanaged
+        for old_iface in "${released_ifaces[@]}"; do
+            release_interface_to_network_manager "$old_iface"
+        done
+    fi
     return 0
 }
 
 resolve_configured_interfaces() {
     local wifi_ready=yes uplink_ready=yes
-    resolve_wireless_interface || wifi_ready=no
+    resolve_wired_segment_interfaces || wifi_ready=no
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then
+        resolve_wireless_interface || wifi_ready=no
+    else
+        local iface found_segment=no
+        for iface in "${SEGMENT_IFACES[@]}"; do
+            if [[ -d "/sys/class/net/$iface" ]]; then found_segment=yes; break; fi
+        done
+        if [[ "$found_segment" != "yes" ]]; then
+            warn "No configured wired LAN interface is currently available."
+            wifi_ready=no
+        fi
+    fi
     resolve_uplink_interface || uplink_ready=no
 
     [[ "$wifi_ready" == "yes" ]] || return 1
     if [[ "$uplink_ready" != "yes" ]]; then
         if [[ "$NETWORK_MODE" == "bridge" ]]; then
             warn "Bridge mode is degraded: Wi-Fi remains available, but its Ethernet uplink is disconnected."
+        elif [[ "$ACCESS_MODE" == "wired" ]]; then
+            warn "Routed mode is degraded: local wired LAN segments remain available, but the upstream interface is unavailable."
         else
-            warn "Routed mode is degraded: local Wi-Fi remains available, but the upstream interface is unavailable."
+            warn "Routed mode is degraded: local Wi-Fi remains available, but its upstream interface is unavailable."
         fi
     fi
     return 0
@@ -584,6 +710,24 @@ choose_wireless_interface() {
 }
 
 
+choose_access_mode() {
+    local answer default_mode=1 available
+    available="$(wireless_ap_interfaces 2>/dev/null || true)"
+    if [[ "${ACCESS_MODE:-}" == "wired" || -z "$available" ]]; then default_mode=2; fi
+    printf '\nHow will devices connect to ENRA?\n'
+    printf '  1) Wi-Fi access point (requires an AP-capable Wi-Fi radio)\n'
+    printf '  2) Wired Ethernet networks (no Wi-Fi adapter required)\n'
+    read -r -p "Select an access type [$default_mode]: " answer
+    answer="${answer:-$default_mode}"
+    case "$answer" in
+        1|wifi|wireless) ACCESS_MODE="wifi" ;;
+        2|wired|ethernet) ACCESS_MODE="wired" ;;
+        *) die "Enter 1 for Wi-Fi or 2 for wired Ethernet." ;;
+    esac
+    READY_MARKER="/run/enra/wifi-ready"
+    [[ "$ACCESS_MODE" != "wired" ]] || READY_MARKER="/run/enra/network-ready"
+}
+
 choose_network_mode() {
     local answer
     printf '\nHow should devices connected to ENRA reach your network?\n'
@@ -602,7 +746,7 @@ choose_network_mode() {
 }
 
 choose_interface() {
-    local prompt="$1" protect_default="$2" iface path kind link ipv4 route selected
+    local prompt="$1" protect_default="$2" exclude_uplink="${3:-no}" require_wired="${4:-no}" iface path kind link ipv4 route selected
     local default_index=1 default_route_index=0 connected_index=0 selection selection_number i found=no
     local -a choices=()
 
@@ -614,8 +758,9 @@ choose_interface() {
         [[ -d "$path" ]] || continue
         iface="${path##*/}"
         [[ "$iface" != "lo" && "$iface" != "$WIFI_IF" && "$iface" != "$BRIDGE_IF" ]] || continue
+        [[ "$exclude_uplink" != "yes" || "$iface" != "$UPLINK_IF" ]] || continue
         kind="$(interface_type_label "$iface")"
-        if [[ "$protect_default" == "yes" ]]; then
+        if [[ "$protect_default" == "yes" || "$require_wired" == "yes" ]]; then
             [[ "$kind" == "Wired" ]] || continue
         else
             [[ "$kind" == "Wired" || "$kind" == "Wi-Fi" ]] || continue
@@ -831,6 +976,54 @@ PY
 }
 
 
+configure_wired_interfaces() {
+    local segment_count selected i gateway prefix start end network
+    NETWORK_MODE="routed"
+    WIFI_IF=""
+    WIFI_MAC=""
+    UPLINK_IF="$(choose_interface "Select the Ethernet adapter connected to your existing router/internet." no no yes)"
+    UPLINK_MAC="$(interface_mac "$UPLINK_IF" 2>/dev/null || true)"
+    read -r -p "DNS server for connected devices [1.1.1.1]: " DNS_UPSTREAM
+    DNS_UPSTREAM="${DNS_UPSTREAM:-1.1.1.1}"
+    python3 -c 'import ipaddress,sys; ipaddress.IPv4Address(sys.argv[1])' "$DNS_UPSTREAM" >/dev/null 2>&1 ||
+        die "Enter a valid IPv4 DNS server address, for example 1.1.1.1."
+    SEGMENT_IFACES=() SEGMENT_MACS=() SEGMENT_NAMES=() SEGMENT_GATEWAYS=()
+    SEGMENT_PREFIXES=() SEGMENT_NETWORKS=() SEGMENT_DHCP_STARTS=() SEGMENT_DHCP_ENDS=()
+    read -r -p "How many wired LAN segments should ENRA create? [1]: " segment_count
+    segment_count="${segment_count:-1}"
+    [[ "$segment_count" =~ ^[0-9]+$ ]] || die "Enter a whole number of wired LAN segments."
+    segment_count=$((10#$segment_count))
+    (( segment_count >= 1 && segment_count <= 32 )) || die "ENRA supports between 1 and 32 wired LAN segments."
+    for ((i = 1; i <= segment_count; i++)); do
+        printf '\nWired LAN segment %s of %s\n' "$i" "$segment_count" >&2
+        selected="$(choose_interface "Select a dedicated Ethernet adapter for this LAN segment." yes yes yes)"
+        [[ "$selected" != "$UPLINK_IF" ]] || die "$selected is already assigned as the upstream interface."
+        validate_routed_port "$selected"
+        gateway="10.$((41 + i)).0.1"; prefix="24"
+        start="10.$((41 + i)).0.50"; end="10.$((41 + i)).0.200"
+        if ! network="$(validate_segment_network "$gateway" "$prefix" "$start" "$end" "$DNS_UPSTREAM" "${SEGMENT_NETWORKS[@]}" 2>/dev/null)"; then
+            network="$(next_segment_network)" || die "ENRA could not find an unused subnet for wired LAN segment $i."
+            gateway="${network%.*}.1"; start="${network%.*}.50"; end="${network%.*}.200"
+        fi
+        SEGMENT_IFACES+=("$selected")
+        SEGMENT_MACS+=("$(interface_mac "$selected" 2>/dev/null || true)")
+        SEGMENT_NAMES+=("Ethernet $i")
+        SEGMENT_GATEWAYS+=("$gateway")
+        SEGMENT_PREFIXES+=("$prefix")
+        SEGMENT_NETWORKS+=("$network")
+        SEGMENT_DHCP_STARTS+=("$start")
+        SEGMENT_DHCP_ENDS+=("$end")
+        printf '  Assigned subnet: %s (gateway %s)\n' "$network" "$gateway" >&2
+    done
+    AP_GATEWAY="${SEGMENT_GATEWAYS[0]}"; AP_PREFIX="${SEGMENT_PREFIXES[0]}"
+    AP_NETWORK="${SEGMENT_NETWORKS[0]}"; DHCP_START="${SEGMENT_DHCP_STARTS[0]}"
+    DHCP_END="${SEGMENT_DHCP_ENDS[0]}"
+    SSID="" SSID_HEX="" COUNTRY_CODE="" BAND="" CHANNEL="" SECURITY="" PASSPHRASE=""
+    if systemctl is-active --quiet dnsmasq.service; then
+        die "The system dnsmasq.service is active. Stop and inspect that service before choosing a separate ENRA network."
+    fi
+}
+
 configure_interfaces() {
     local segment_count selected i default_gateway gateway prefix start end network existing
     local customize add_segments
@@ -1024,8 +1217,8 @@ save_main_config() {
     chmod 700 "$CONFIG_DIR"
     config_tmp="$(mktemp "$CONFIG_DIR/.enra.conf.XXXXXX")"
     {
-        printf 'NETWORK_MODE=%q\nWIFI_IF=%q\nWIFI_MAC=%q\nUPLINK_IF=%q\nUPLINK_MAC=%q\nSSID=%q\nSSID_HEX=%q\n' \
-            "$NETWORK_MODE" "$WIFI_IF" "${WIFI_MAC:-}" "$UPLINK_IF" "${UPLINK_MAC:-}" "$SSID" "$SSID_HEX"
+        printf 'NETWORK_MODE=%q\nACCESS_MODE=%q\nWIFI_IF=%q\nWIFI_MAC=%q\nUPLINK_IF=%q\nUPLINK_MAC=%q\nSSID=%q\nSSID_HEX=%q\n' \
+            "$NETWORK_MODE" "$ACCESS_MODE" "$WIFI_IF" "${WIFI_MAC:-}" "$UPLINK_IF" "${UPLINK_MAC:-}" "$SSID" "$SSID_HEX"
         printf 'AUTO_DISCOVER_WIFI=%q\n' "${AUTO_DISCOVER_WIFI:-true}"
         printf 'COUNTRY_CODE=%q\nBAND=%q\nCHANNEL=%q\nSECURITY=%q\n' "$COUNTRY_CODE" "$BAND" "$CHANNEL" "$SECURITY"
         printf 'AP_GATEWAY=%q\nAP_PREFIX=%q\nAP_NETWORK=%q\n' "$AP_GATEWAY" "$AP_PREFIX" "$AP_NETWORK"
@@ -1055,6 +1248,11 @@ save_main_config() {
 
 write_configuration() {
     local ssid_bytes ssid_default="${SSID:-ENRA Wi-Fi}"
+    if [[ "$ACCESS_MODE" == "wired" ]]; then
+        save_main_config
+        write_dnsmasq_config
+        return 0
+    fi
     printf '\nChoose the Wi-Fi name that will appear on phones, laptops and other devices.\n' >&2
     read -r -p "Wi-Fi network name [$ssid_default]: " SSID
     SSID="${SSID:-$ssid_default}"
@@ -1176,8 +1374,11 @@ EOF
     done
 }
 install_services() {
-    local hostapd_bin dnsmasq_bin update_source
-    hostapd_bin="$(command -v hostapd)"
+    local hostapd_bin="" dnsmasq_bin update_source
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then
+        hostapd_bin="$(command -v hostapd 2>/dev/null || true)"
+        [[ -n "$hostapd_bin" ]] || die "hostapd is required for Wi-Fi access-point mode."
+    fi
     dnsmasq_bin="$(command -v dnsmasq 2>/dev/null || true)"
     if [[ "$(readlink -f "$SELF_PATH")" != "$INSTALLED_SCRIPT" ]]; then
         install -D -m 0755 "$SELF_PATH" "$INSTALLED_SCRIPT"
@@ -1212,8 +1413,8 @@ EOF
     cat > /etc/systemd/system/enra-hotplug-scan.service <<'EOF'
 [Unit]
 Description=ENRA scan for unassigned Ethernet interfaces
-Wants=enra-network.service enra-ap.service
-After=enra-network.service enra-ap.service enra-dnsmasq.service
+Wants=enra-network.service
+After=enra-network.service enra-dnsmasq.service
 
 [Service]
 Type=oneshot
@@ -1233,7 +1434,7 @@ EOF
 [Unit]
 Description=ENRA monitor for network adapter and carrier changes
 Wants=network-pre.target
-After=network-pre.target systemd-udevd.service enra-devices.service enra-network.service enra-ap.service enra-dnsmasq.service
+After=network-pre.target systemd-udevd.service enra-devices.service enra-network.service enra-dnsmasq.service
 
 [Service]
 Type=simple
@@ -1250,7 +1451,7 @@ Description=ENRA network configuration
 Requires=enra-devices.service
 Wants=network-pre.target
 After=enra-devices.service network-pre.target NetworkManager.service systemd-networkd.service
-Before=enra-ap.service enra-dnsmasq.service
+Before=enra-dnsmasq.service
 
 [Service]
 Type=oneshot
@@ -1262,7 +1463,8 @@ ExecStop=/usr/local/sbin/enra network-down
 [Install]
 WantedBy=multi-user.target
 EOF
-    cat > /etc/systemd/system/enra-ap.service <<EOF
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then
+        cat > /etc/systemd/system/enra-ap.service <<EOF
 [Unit]
 Description=ENRA wireless access point
 Wants=enra-network.service
@@ -1281,13 +1483,17 @@ RestartSec=5
 [Install]
 WantedBy=multi-user.target
 EOF
+    else
+        systemctl disable --now enra-ap.service >/dev/null 2>&1 || true
+        rm -f /etc/systemd/system/enra-ap.service
+    fi
     if [[ "$NETWORK_MODE" == "routed" ]]; then
         [[ -n "$dnsmasq_bin" ]] || die "dnsmasq binary was not installed."
         cat > /etc/systemd/system/enra-dnsmasq.service <<EOF
 [Unit]
 Description=ENRA DHCP and DNS service
-Wants=enra-network.service enra-ap.service
-After=enra-network.service enra-ap.service
+Wants=enra-network.service
+After=enra-network.service
 
 [Service]
 Type=simple
@@ -1330,65 +1536,75 @@ setup_full() {
             PREVIOUS_SEGMENT_NETWORKS=("${SEGMENT_NETWORKS[@]}")
         fi
     fi
-    command -v iw >/dev/null 2>&1 || die "iw is required."
-    command -v hostapd >/dev/null 2>&1 || die "hostapd is required."
     command -v ip >/dev/null 2>&1 || die "iproute2 is required."
-    local usb_list
-    usb_list="$(lsusb 2>/dev/null || true)"
-    if discover_driver "$usb_list"; then
-        :
-    else
-        local driver_result=$?
-        if [[ "$driver_result" -eq 2 ]]; then
-            warn "ENRA setup paused because a kernel update is required. Reboot and run './enra.sh setup' again."
+    choose_access_mode
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then
+        install_packages wifi
+        command -v iw >/dev/null 2>&1 || die "iw is required for Wi-Fi access-point mode."
+        command -v hostapd >/dev/null 2>&1 || die "hostapd is required for Wi-Fi access-point mode."
+        local usb_list
+        usb_list="$(lsusb 2>/dev/null || true)"
+        if discover_driver "$usb_list"; then
+            :
         else
-            warn "ENRA prerequisites are installed, but setup is not configured. Rerun './enra.sh setup' after resolving the wireless interface."
+            local driver_result=$?
+            if [[ "$driver_result" -eq 2 ]]; then
+                warn "ENRA setup paused because a kernel update is required. Reboot and run './enra.sh setup' again."
+            else
+                warn "ENRA Wi-Fi setup is not configured. Choose wired Ethernet mode or resolve the wireless interface."
+            fi
+            return 0
         fi
-        return 0
+        choose_wireless_interface
+        choose_network_mode
+        configure_interfaces
+    else
+        configure_wired_interfaces
     fi
-    choose_wireless_interface
-    choose_network_mode
-    configure_interfaces
     if [[ "$NETWORK_MODE" == "routed" ]]; then
         install_packages routed
         if systemctl is-active --quiet dnsmasq.service; then
             die "dnsmasq.service became active during package installation. Stop and inspect that service before running ENRA routed mode."
         fi
     fi
-    configure_radio
-    configure_security
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then
+        configure_radio
+        configure_security
+    fi
     release_previous_bridge_for_routed_mode
     write_configuration
     configure_network_manager
     configure_networkd_unmanaged
     install_services
-    # Only ENRA-owned units are managed here. Debian may intentionally mask
-    # the vendor hostapd.service; ENRA runs hostapd directly via enra-ap.service.
-    systemctl unmask enra-devices.service enra-network.service enra-ap.service enra-hotplug-scan.service enra-link-monitor.service
-    if [[ "$NETWORK_MODE" == "routed" ]]; then
-        systemctl unmask enra-dnsmasq.service
-    fi
+    # ENRA owns these units; the AP unit exists only in Wi-Fi access mode.
+    systemctl unmask enra-devices.service enra-network.service enra-hotplug-scan.service enra-link-monitor.service
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then systemctl unmask enra-ap.service; fi
+    if [[ "$NETWORK_MODE" == "routed" ]]; then systemctl unmask enra-dnsmasq.service; fi
     systemctl daemon-reload
     log "Enabling ENRA services..."
-    systemctl enable enra-devices.service enra-network.service enra-ap.service enra-hotplug-scan.service enra-link-monitor.service
-    if [[ "$NETWORK_MODE" == "routed" ]]; then
-        systemctl enable enra-dnsmasq.service
-    else
+    local -a enable_units=(enra-devices.service enra-network.service enra-hotplug-scan.service enra-link-monitor.service)
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then enable_units+=(enra-ap.service); else
+        systemctl disable --now enra-ap.service >/dev/null 2>&1 || true
+    fi
+    if [[ "$NETWORK_MODE" == "routed" ]]; then enable_units+=(enra-dnsmasq.service); else
         systemctl disable enra-dnsmasq.service >/dev/null 2>&1 || true
     fi
+    systemctl enable "${enable_units[@]}"
     log "Bringing detected network interfaces up..."
     systemctl restart enra-devices.service || die "Could not bring network interfaces up. Check journalctl -u enra-devices.service."
     log "Starting ENRA network service..."
     systemctl restart enra-network.service || die "Network setup failed. Check journalctl -u enra-network.service."
-    log "Starting ENRA access point service..."
-    systemctl reset-failed enra-ap.service 2>/dev/null || true
-    systemctl restart enra-ap.service || {
-        journalctl -u enra-ap.service -n 60 --no-pager || true
-        die "ENRA could not start hostapd. The AP-mode compatibility test or the driver startup failed."
-    }
-    if ! wait_for_ap_mode "$WIFI_IF"; then
-        journalctl -u enra-ap.service -n 60 --no-pager || true
-        die "hostapd started without putting $WIFI_IF into AP mode. Setup was stopped instead of reporting a false success."
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then
+        log "Starting ENRA access point service..."
+        systemctl reset-failed enra-ap.service 2>/dev/null || true
+        systemctl restart enra-ap.service || {
+            journalctl -u enra-ap.service -n 60 --no-pager || true
+            die "ENRA could not start hostapd. The AP-mode compatibility test or the driver startup failed."
+        }
+        if ! wait_for_ap_mode "$WIFI_IF"; then
+            journalctl -u enra-ap.service -n 60 --no-pager || true
+            die "hostapd started without putting $WIFI_IF into AP mode. Setup was stopped instead of reporting a false success."
+        fi
     fi
     if [[ "$NETWORK_MODE" == "routed" ]]; then
         log "Starting ENRA DHCP/DNS service..."
@@ -1396,23 +1612,26 @@ setup_full() {
             journalctl -u enra-dnsmasq.service -n 60 --no-pager || true
             die "ENRA DHCP/DNS service failed."
         }
-    else
-        systemctl disable enra-dnsmasq.service >/dev/null 2>&1 || true
     fi
     mkdir -p /run/enra
-    touch /run/enra/wifi-ready
+    touch "$READY_MARKER"
     systemctl start enra-link-monitor.service || warn "ENRA link monitor could not start; manual service recovery will still work."
     log "Scanning for additional Ethernet interfaces..."
     systemctl restart enra-hotplug-scan.service ||
         warn "Automatic NIC scan failed. Inspect journalctl -u enra-hotplug-scan.service."
     success "ENRA setup completed."
-    printf 'Mode: %s\nWireless interface: %s\nSSID: %s\nBand/channel: %s GHz / %s\nSecurity: %s\n' \
-        "$NETWORK_MODE" "$WIFI_IF" "$SSID" "$BAND" "$CHANNEL" "$SECURITY"
-    printf '\nConnect your devices to "%s" with the Wi-Fi password you entered during setup.\n' "$SSID"
-    if [[ "$NETWORK_MODE" == "bridge" ]]; then
-        printf 'Your existing router continues to provide IP addresses and network access.\n'
+    printf 'Network mode: %s\nAccess mode: %s\nUpstream: %s\n' "$NETWORK_MODE" "$ACCESS_MODE" "$UPLINK_IF"
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then
+        printf 'Wireless interface: %s\nSSID: %s\nBand/channel: %s GHz / %s\nSecurity: %s\n' "$WIFI_IF" "$SSID" "$BAND" "$CHANNEL" "$SECURITY"
+        printf '\nConnect your devices to "%s" with the Wi-Fi password you entered during setup.\n' "$SSID"
+        if [[ "$NETWORK_MODE" == "bridge" ]]; then
+            printf 'Your existing router continues to provide IP addresses and network access.\n'
+        else
+            printf 'ENRA provides device addresses and routing for the Wi-Fi network (%s).\n' "$AP_NETWORK"
+        fi
     else
-        printf 'ENRA provides device addresses and routing for the Wi-Fi network (%s).\n' "$AP_NETWORK"
+        printf '\nNo Wi-Fi radio is used. Connect client devices to the configured Ethernet LAN port(s).\n'
+        printf 'ENRA provides DHCP, DNS, IPv4 routing, NAT and segment isolation on those ports.\n'
     fi
     printf 'Run "sudo enra status" to check ENRA, or "sudo enra logs" when something is not working.\n'
     if [[ "$NETWORK_MODE" == "routed" ]]; then
@@ -1423,7 +1642,8 @@ setup_full() {
                 "${SEGMENT_GATEWAYS[$i]}" "${SEGMENT_NETWORKS[$i]}"
         done
     fi
-    printf 'ENRA services: enra-devices.service, enra-network.service, enra-ap.service'
+    printf 'ENRA services: enra-devices.service, enra-network.service'
+    [[ "$ACCESS_MODE" != "wifi" ]] || printf ', enra-ap.service'
     [[ "$NETWORK_MODE" != "routed" ]] || printf ', enra-dnsmasq.service'
     printf '\nRun "enra status" to inspect service health.\n'
 }
@@ -1551,6 +1771,7 @@ hotplug_add() (
     flock -w 60 9 || die "Timed out waiting for another ENRA interface update."
 
     load_config
+    resolve_wired_segment_interfaces || return 0
     if [[ "$force" != "yes" ]]; then
         if ! systemctl is-active --quiet enra-link-monitor.service; then
             log "ENRA is stopped; ignoring automatic interface event."
@@ -1590,7 +1811,9 @@ hotplug_add() (
     fi
 
     mac="$(interface_mac "$iface" 2>/dev/null || true)"
-    for ((index = 1; index < ${#SEGMENT_IFACES[@]}; index++)); do
+    local first_ethernet_index=1
+    [[ "$ACCESS_MODE" != "wired" ]] || first_ethernet_index=0
+    for ((index = first_ethernet_index; index < ${#SEGMENT_IFACES[@]}; index++)); do
         old_iface="${SEGMENT_IFACES[$index]}"
         if [[ "$old_iface" != "$iface" && ! -d "/sys/class/net/$old_iface" && -n "$mac" && "$mac" == "${SEGMENT_MACS[$index]:-}" ]]; then
             log "Restoring saved Ethernet segment ${SEGMENT_NAMES[$index]} on reconnected adapter $iface."
@@ -1637,6 +1860,10 @@ hotplug_add() (
 
     for ((index = 0; index < ${#SEGMENT_IFACES[@]}; index++)); do
         if [[ "$iface" == "${SEGMENT_IFACES[$index]}" ]]; then
+            if [[ -n "${SEGMENT_MACS[$index]:-}" && "$mac" != "${SEGMENT_MACS[$index]}" ]]; then
+                warn "Refusing to bind $iface to ${SEGMENT_NAMES[$index]}: its MAC does not match the saved adapter ${SEGMENT_MACS[$index]}."
+                return 0
+            fi
             if [[ -n "$mac" && "$mac" != "${SEGMENT_MACS[$index]:-}" ]]; then
                 SEGMENT_MACS[$index]="$mac"
                 save_main_config
@@ -1655,8 +1882,10 @@ hotplug_add() (
         fi
     done
 
-    if (( ${#SEGMENT_IFACES[@]} >= 33 )); then
-        warn "ENRA already has its Wi-Fi segment and 32 Ethernet segments. Skipping $iface."
+    local max_segments=33
+    [[ "$ACCESS_MODE" != "wired" ]] || max_segments=32
+    if (( ${#SEGMENT_IFACES[@]} >= max_segments )); then
+        warn "ENRA already has its maximum of $max_segments routed segments. Skipping $iface."
         return 0
     fi
     [[ ! -L "$path/master" ]] || {
@@ -1686,7 +1915,11 @@ hotplug_add() (
     index="${#SEGMENT_IFACES[@]}"
     SEGMENT_IFACES+=("$iface")
     SEGMENT_MACS+=("$(interface_mac "$iface" 2>/dev/null || true)")
-    SEGMENT_NAMES+=("Ethernet $index")
+    if [[ "$ACCESS_MODE" == "wired" ]]; then
+        SEGMENT_NAMES+=("Ethernet $((index + 1))")
+    else
+        SEGMENT_NAMES+=("Ethernet $index")
+    fi
     SEGMENT_GATEWAYS+=("$gateway")
     SEGMENT_PREFIXES+=("$prefix")
     SEGMENT_NETWORKS+=("$network")
@@ -1779,8 +2012,8 @@ reconcile() (
     load_config
     ENRA_INTERFACE_REBOUND=no
     if ! configured_interfaces_ready; then
-        rm -f /run/enra/wifi-ready
-        warn "ENRA is degraded: required wireless hardware is unavailable (or the bridge uplink is missing). Stopping only dependent ENRA services."
+        rm -f "$READY_MARKER"
+        warn "ENRA is degraded: a configured LAN interface is unavailable. Stopping only dependent ENRA services."
         systemctl stop enra-hotplug-scan.service enra-dnsmasq.service enra-ap.service enra-network.service 2>/dev/null || true
         return 0
     fi
@@ -1793,13 +2026,48 @@ reconcile() (
     fi
 
     local restart_stack=no
-    if [[ ! -f /run/enra/wifi-ready || "$ENRA_INTERFACE_REBOUND" == "yes" ]]; then
+    if [[ ! -f "$READY_MARKER" || "$ENRA_INTERFACE_REBOUND" == "yes" ]]; then
         restart_stack=yes
     fi
 
     systemctl start enra-devices.service || warn "Could not start ENRA device bring-up service."
+
+    if [[ "$ACCESS_MODE" == "wired" ]]; then
+        systemctl reset-failed enra-network.service enra-dnsmasq.service enra-hotplug-scan.service 2>/dev/null || true
+        if [[ "$restart_stack" == "yes" ]] && systemctl is-active --quiet enra-network.service; then
+            systemctl restart enra-network.service || {
+                rm -f "$READY_MARKER"
+                warn "ENRA wired network configuration could not restart. Inspect 'enra logs'."
+                return 0
+            }
+        elif ! systemctl is-active --quiet enra-network.service; then
+            systemctl start enra-network.service || {
+                rm -f "$READY_MARKER"
+                warn "ENRA wired network configuration could not start. Inspect 'enra logs'."
+                return 0
+            }
+        fi
+        if [[ "$NETWORK_MODE" == "routed" ]]; then
+            if [[ "$restart_stack" == "yes" ]] && systemctl is-active --quiet enra-dnsmasq.service; then
+                systemctl restart enra-dnsmasq.service || warn "ENRA DHCP/DNS could not restart after a wired interface change."
+            elif ! systemctl is-active --quiet enra-dnsmasq.service; then
+                systemctl start enra-dnsmasq.service || warn "ENRA DHCP/DNS could not start. Inspect 'enra logs'."
+            fi
+        fi
+        mkdir -p /run/enra
+        touch "$READY_MARKER"
+        if ! systemctl is-active --quiet enra-hotplug-scan.service; then
+            systemctl start enra-hotplug-scan.service || warn "ENRA NIC integration scan could not start."
+        fi
+        if [[ -n "$UPLINK_IF" && -r "/sys/class/net/$UPLINK_IF/carrier" &&
+              "$(cat "/sys/class/net/$UPLINK_IF/carrier" 2>/dev/null || echo 0)" != "1" ]]; then
+            warn "Upstream Ethernet link is down. Wired ENRA segments remain available locally."
+        fi
+        return 0
+    fi
+
     ip link set dev "$WIFI_IF" up || {
-        rm -f /run/enra/wifi-ready
+        rm -f "$READY_MARKER"
         warn "Could not bring Wi-Fi interface $WIFI_IF up. Waiting for the next device event."
         return 0
     }
@@ -1810,37 +2078,37 @@ reconcile() (
     fi
     if [[ "$restart_stack" == "yes" ]] && systemctl is-active --quiet enra-network.service; then
         systemctl restart enra-network.service || {
-            rm -f /run/enra/wifi-ready
+            rm -f "$READY_MARKER"
             warn "ENRA network configuration could not restart after an adapter change. Inspect 'enra logs'."
             return 0
         }
     elif ! systemctl is-active --quiet enra-network.service; then
         systemctl start enra-network.service || {
-            rm -f /run/enra/wifi-ready
+            rm -f "$READY_MARKER"
             warn "ENRA network configuration could not start. Inspect 'enra logs'."
             return 0
         }
     fi
     if [[ "$restart_stack" == "yes" ]] && systemctl is-active --quiet enra-ap.service; then
         systemctl restart enra-ap.service || {
-            rm -f /run/enra/wifi-ready
+            rm -f "$READY_MARKER"
             warn "ENRA access point could not restart after an adapter change. Inspect 'enra logs'."
             return 0
         }
     elif ! systemctl is-active --quiet enra-ap.service; then
         if systemctl is-failed --quiet enra-ap.service; then
-            rm -f /run/enra/wifi-ready
+            rm -f "$READY_MARKER"
             warn "ENRA access point is in a failed state. Automatic retries are paused to prevent a restart loop. Fix the driver/interface issue, then run 'sudo enra start' to retry manually."
             return 0
         fi
         systemctl start enra-ap.service || {
-            rm -f /run/enra/wifi-ready
+            rm -f "$READY_MARKER"
             warn "ENRA access point could not start. Inspect 'enra logs'."
             return 0
         }
     fi
     if ! wait_for_ap_mode "$WIFI_IF"; then
-        rm -f /run/enra/wifi-ready
+        rm -f "$READY_MARKER"
         warn "ENRA hostapd is not operating in AP mode on $WIFI_IF. Automatic startup is paused; inspect 'enra logs'."
         return 0
     fi
@@ -1852,7 +2120,7 @@ reconcile() (
         fi
     fi
     mkdir -p /run/enra
-    touch /run/enra/wifi-ready
+    touch "$READY_MARKER"
     if ! systemctl is-active --quiet enra-hotplug-scan.service; then
         systemctl start enra-hotplug-scan.service || warn "ENRA NIC integration scan could not start."
     fi
@@ -1899,7 +2167,7 @@ check_missing_segments() {
 network_up() {
     require_root network-up
     load_config
-    configured_interfaces_ready || die "ENRA cannot configure networking until the configured Wi-Fi and upstream interfaces are available."
+    configured_interfaces_ready || die "ENRA cannot configure networking until a configured LAN interface is available."
     check_missing_segments
     if [[ "$NETWORK_MODE" == "bridge" ]]; then
         ip link show dev "$WIFI_IF" >/dev/null 2>&1 || die "Wireless interface not found: $WIFI_IF"
@@ -2166,16 +2434,25 @@ service_report() {
 
 
 status() {
-    local iface
+    local iface operstate carrier i
+    local -a status_ifaces=()
     print_banner
     [[ -f "$CONFIG_FILE" ]] || die "ENRA is not configured. Run: sudo enra setup"
     load_config
-    printf 'Mode: %s\nWireless interface: %s\nUplink: %s\nSSID: %s\nBand/channel: %s GHz / %s\nSecurity: %s\nInter-segment traffic: %s\n\n' \
-        "$NETWORK_MODE" "$WIFI_IF" "$UPLINK_IF" "$SSID" "$BAND" "$CHANNEL" "$SECURITY" "$ALLOW_INTER_SEGMENT_TRAFFIC"
+    printf 'Network mode: %s\nAccess mode: %s\nUpstream: %s\nInter-segment traffic: %s\n' \
+        "$NETWORK_MODE" "$ACCESS_MODE" "$UPLINK_IF" "$ALLOW_INTER_SEGMENT_TRAFFIC"
+
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then
+        printf 'Wireless interface: %s\nSSID: %s\nBand/channel: %s GHz / %s\nSecurity: %s\n\n' \
+            "$WIFI_IF" "$SSID" "$BAND" "$CHANNEL" "$SECURITY"
+        status_ifaces=("$WIFI_IF" "$UPLINK_IF")
+    else
+        printf 'Wireless interface: not used (wired-only mode)\n\n'
+        status_ifaces=("$UPLINK_IF" "${SEGMENT_IFACES[@]}")
+    fi
 
     if [[ "$NETWORK_MODE" == "routed" ]]; then
         printf 'Routed network segments:\n'
-        local i
         for ((i = 0; i < ${#SEGMENT_IFACES[@]}; i++)); do
             printf '  %-16s %-12s gateway %-18s subnet %s\n' \
                 "${SEGMENT_NAMES[$i]}" "${SEGMENT_IFACES[$i]}" \
@@ -2190,21 +2467,19 @@ status() {
     service_report "Link monitor" enra-link-monitor.service
     service_report "NIC integration scan" enra-hotplug-scan.service
     service_report "Network" enra-network.service
-    service_report "Access point (hostapd)" enra-ap.service
-    if [[ "$NETWORK_MODE" == "routed" ]]; then
-        service_report "DHCP/DNS (dnsmasq)" enra-dnsmasq.service
-    fi
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then service_report "Access point (hostapd)" enra-ap.service; fi
+    if [[ "$NETWORK_MODE" == "routed" ]]; then service_report "DHCP/DNS (dnsmasq)" enra-dnsmasq.service; fi
 
     printf '\nConfigured interface availability:\n'
-    for iface in "$WIFI_IF" "$UPLINK_IF"; do
-        if [[ -z "$iface" ]] || ! ip link show dev "$iface" >/dev/null 2>&1; then
-            printf '  [MISSING] %s\n' "${iface:-unset}"
+    for iface in "${status_ifaces[@]}"; do
+        [[ -n "$iface" ]] || continue
+        if ! ip link show dev "$iface" >/dev/null 2>&1; then
+            printf '  [MISSING] %s\n' "$iface"
             continue
         fi
-        local operstate carrier
         operstate="$(cat "/sys/class/net/$iface/operstate" 2>/dev/null || printf 'unknown')"
         carrier="$(cat "/sys/class/net/$iface/carrier" 2>/dev/null || printf 'unknown')"
-        if [[ "$iface" == "$WIFI_IF" ]]; then
+        if [[ "$ACCESS_MODE" == "wifi" && "$iface" == "$WIFI_IF" ]]; then
             printf '  [PRESENT] %s (wireless, state: %s)\n' "$iface" "$operstate"
         elif [[ "$carrier" == "1" ]]; then
             printf '  [PRESENT] %s (Ethernet carrier: connected, state: %s)\n' "$iface" "$operstate"
@@ -2215,11 +2490,15 @@ status() {
         fi
     done
     printf '\nNetwork addresses:\n'; ip -br addr || true
-    printf '\nWireless interface state:\n'; iw dev || true
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then printf '\nWireless interface state:\n'; iw dev || true; fi
     printf '\nENRA logs:\n'; journalctl -u enra-link-monitor.service -u enra-network.service -u enra-ap.service -u enra-dnsmasq.service -n 30 --no-pager || true
 
-    printf '\nNote: ENRA uses its own enra-ap.service and (in routed mode) enra-dnsmasq.service.\n'
-    printf 'The distribution units hostapd.service and dnsmasq.service are not used by ENRA.\n'
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then
+        printf '\nNote: ENRA uses its own enra-ap.service and (in routed mode) enra-dnsmasq.service.\n'
+    else
+        printf '\nNote: Wired-only mode does not use hostapd or a wireless adapter.\n'
+    fi
+    printf 'ENRA uses its own enra-dnsmasq.service; the distribution dnsmasq.service is not used.\n'
 }
 validate_check() {
     case "$1" in
@@ -2268,7 +2547,13 @@ validate() {
 
     load_config
     local item i
-    for item in NETWORK_MODE WIFI_IF UPLINK_IF SSID SSID_HEX COUNTRY_CODE BAND CHANNEL SECURITY; do
+    local -a required_items=(NETWORK_MODE ACCESS_MODE UPLINK_IF)
+    local -a required_commands=(ip systemctl)
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then
+        required_items+=(WIFI_IF SSID SSID_HEX COUNTRY_CODE BAND CHANNEL SECURITY)
+        required_commands+=(iw hostapd)
+    fi
+    for item in "${required_items[@]}"; do
         [[ -n "${!item:-}" ]] &&
             validate_check pass "Configuration value $item is present." ||
             validate_check fail "Configuration value $item is missing."
@@ -2285,24 +2570,28 @@ validate() {
         validate_check pass "Inter-segment traffic is disabled (segments remain isolated)."
     fi
 
-    for item in ip iw hostapd systemctl; do
+    for item in "${required_commands[@]}"; do
         command -v "$item" >/dev/null 2>&1 &&
             validate_check pass "Required command found: $item." ||
             validate_check fail "Required command is missing: $item."
     done
 
-    if [[ -n "$WIFI_IF" ]] && ip link show dev "$WIFI_IF" >/dev/null 2>&1; then
-        validate_check pass "Wireless interface exists: $WIFI_IF."
-        supports_ap_mode "$WIFI_IF" &&
-            validate_check pass "$WIFI_IF advertises AP mode." ||
-            validate_check fail "$WIFI_IF does not advertise AP mode."
-        if iw dev "$WIFI_IF" info 2>/dev/null | grep -qE '^[[:space:]]*type AP$'; then
-            validate_check pass "$WIFI_IF is operating in AP mode."
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then
+        if [[ -n "$WIFI_IF" ]] && ip link show dev "$WIFI_IF" >/dev/null 2>&1; then
+            validate_check pass "Wireless interface exists: $WIFI_IF."
+            supports_ap_mode "$WIFI_IF" &&
+                validate_check pass "$WIFI_IF advertises AP mode." ||
+                validate_check fail "$WIFI_IF does not advertise AP mode."
+            if iw dev "$WIFI_IF" info 2>/dev/null | grep -qE '^[[:space:]]*type AP$'; then
+                validate_check pass "$WIFI_IF is operating in AP mode."
+            else
+                validate_check warn "$WIFI_IF is not currently in AP mode. Check enra-ap.service."
+            fi
         else
-            validate_check warn "$WIFI_IF is not currently in AP mode. Check enra-ap.service."
+            validate_check fail "Wireless interface is missing: ${WIFI_IF:-unset}."
         fi
     else
-        validate_check fail "Wireless interface is missing: ${WIFI_IF:-unset}."
+        validate_check pass "Wired-only access selected; no Wi-Fi adapter is required."
     fi
 
     if [[ -n "$UPLINK_IF" ]] && ip link show dev "$UPLINK_IF" >/dev/null 2>&1; then
@@ -2316,9 +2605,11 @@ validate() {
         validate_check warn "Bridge uplink interface is missing: ${UPLINK_IF:-unset}. The Wi-Fi access point remains available without wired backhaul."
     fi
 
-    [[ -s "$HOSTAPD_FILE" ]] &&
-        validate_check pass "ENRA hostapd configuration exists." ||
-        validate_check fail "ENRA hostapd configuration is missing or empty: $HOSTAPD_FILE"
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then
+        [[ -s "$HOSTAPD_FILE" ]] &&
+            validate_check pass "ENRA hostapd configuration exists." ||
+            validate_check fail "ENRA hostapd configuration is missing or empty: $HOSTAPD_FILE"
+    fi
 
     ENRA_RUNTIME_READY=yes
     configured_interfaces_ready || ENRA_RUNTIME_READY=no
@@ -2428,7 +2719,7 @@ validate() {
     validate_service "Link monitor" enra-link-monitor.service
     validate_service "NIC integration scan" enra-hotplug-scan.service
     validate_service "Network" enra-network.service
-    validate_service "Access point" enra-ap.service
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then validate_service "Access point" enra-ap.service; fi
     if [[ "$NETWORK_MODE" == "routed" ]]; then
         validate_service "DHCP/DNS" enra-dnsmasq.service
     fi
@@ -2449,7 +2740,7 @@ start() {
     load_config
     install_services
     systemctl daemon-reload
-    systemctl reset-failed enra-ap.service 2>/dev/null || true
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then systemctl reset-failed enra-ap.service 2>/dev/null || true; fi
     udevadm control --reload-rules 2>/dev/null || true
     systemctl start enra-devices.service
     systemctl start enra-link-monitor.service
@@ -2458,8 +2749,9 @@ start() {
 stop() {
     require_root stop
     systemctl stop enra-link-monitor.service 'enra-hotplug@*.service' enra-hotplug-scan.service enra-dnsmasq.service enra-ap.service enra-network.service 2>/dev/null || true
-    rm -f /run/enra/wifi-ready
+    rm -f /run/enra/wifi-ready /run/enra/network-ready
 }
+
 remove_segment() {
     require_root remove-segment
     require_systemd
@@ -2478,8 +2770,11 @@ remove_segment() {
             break
         fi
     done
-    (( index >= 1 )) ||
-        die "$iface is not a removable Ethernet segment. The Wi-Fi segment cannot be removed."
+    local first_removable=1
+    [[ "$ACCESS_MODE" != "wired" ]] || first_removable=0
+    (( index >= first_removable )) ||
+        die "$iface is not a removable segment in the current access mode."
+    (( ${#SEGMENT_IFACES[@]} > 1 )) || die "At least one routed LAN segment must remain configured."
 
     read -r -p "Remove routed segment $iface and exclude it from automatic discovery? [y/N] " answer
     [[ "${answer:-}" =~ ^[Yy]$ ]] || {
@@ -2518,10 +2813,13 @@ remove_segment() {
     done
     DHCP_RESERVATIONS=("${remaining_reservations[@]}")
 
-    SEGMENT_NAMES=("Wi-Fi")
-    for ((i = 1; i < ${#SEGMENT_IFACES[@]}; i++)); do
-        SEGMENT_NAMES+=("Ethernet $i")
-    done
+    SEGMENT_NAMES=()
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then
+        SEGMENT_NAMES=("Wi-Fi")
+        for ((i = 1; i < ${#SEGMENT_IFACES[@]}; i++)); do SEGMENT_NAMES+=("Ethernet $i"); done
+    else
+        for ((i = 0; i < ${#SEGMENT_IFACES[@]}; i++)); do SEGMENT_NAMES+=("Ethernet $((i + 1))"); done
+    fi
 
     read -r -a excluded_ifaces <<< "${AUTO_UP_EXCLUDE//,/ }"
     for excluded in "${excluded_ifaces[@]}"; do
@@ -2590,11 +2888,12 @@ disable_services() {
     rm -f /etc/udev/rules.d/90-enra-hotplug.rules
     udevadm control --reload-rules 2>/dev/null || true
     systemctl stop 'enra-hotplug@*.service' "${units[@]}" 2>/dev/null || true
-    rm -f /run/enra/wifi-ready
+    rm -f /run/enra/wifi-ready /run/enra/network-ready
     if (("${#units[@]}" > 0)); then
         systemctl disable "${units[@]}" >/dev/null || true
     fi
 }
+
 disable() {
     require_root disable
     require_systemd
@@ -2696,42 +2995,46 @@ refresh() {
     require_root refresh
     require_systemd
     load_config
-    command -v hostapd >/dev/null 2>&1 || die "hostapd is missing. Run sudo enra setup."
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then
+        command -v hostapd >/dev/null 2>&1 || die "hostapd is missing. Run sudo enra setup."
+    fi
     if [[ "$NETWORK_MODE" == "routed" ]]; then
         command -v dnsmasq >/dev/null 2>&1 || die "dnsmasq is missing. Run sudo enra setup."
     fi
 
     install_services
-    systemctl unmask enra-devices.service enra-network.service enra-ap.service enra-hotplug-scan.service enra-link-monitor.service
-    if [[ "$NETWORK_MODE" == "routed" ]]; then
-        systemctl unmask enra-dnsmasq.service
-    fi
-    systemctl daemon-reload
-    systemctl enable enra-devices.service enra-network.service enra-ap.service enra-hotplug-scan.service enra-link-monitor.service
-    if [[ "$NETWORK_MODE" == "routed" ]]; then
-        systemctl enable enra-dnsmasq.service
+    systemctl unmask enra-devices.service enra-network.service enra-hotplug-scan.service enra-link-monitor.service
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then
+        systemctl unmask enra-ap.service
     else
-        systemctl disable enra-dnsmasq.service >/dev/null 2>&1 || true
+        systemctl disable --now enra-ap.service >/dev/null 2>&1 || true
     fi
+    if [[ "$NETWORK_MODE" == "routed" ]]; then systemctl unmask enra-dnsmasq.service; fi
+    systemctl daemon-reload
+    local -a enable_units=(enra-devices.service enra-network.service enra-hotplug-scan.service enra-link-monitor.service)
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then enable_units+=(enra-ap.service); fi
+    if [[ "$NETWORK_MODE" == "routed" ]]; then enable_units+=(enra-dnsmasq.service); fi
+    systemctl enable "${enable_units[@]}"
+    if [[ "$NETWORK_MODE" != "routed" ]]; then systemctl disable enra-dnsmasq.service >/dev/null 2>&1 || true; fi
     systemctl restart enra-devices.service
     if ! configured_interfaces_ready; then
-        rm -f /run/enra/wifi-ready
+        rm -f "$READY_MARKER"
         systemctl stop enra-hotplug-scan.service enra-dnsmasq.service enra-ap.service enra-network.service 2>/dev/null || true
-        warn "ENRA files and systemd units were updated, but networking is waiting for the Wi-Fi adapter."
-        warn "Connect the adapter or restore VM USB/network passthrough. The link monitor will start ENRA automatically when it appears."
+        warn "ENRA files and systemd units were updated, but networking is waiting for a configured LAN interface."
+        warn "Connect or restore the configured Ethernet network interface. The link monitor will start ENRA automatically when it appears."
         systemctl start enra-link-monitor.service
         return 0
     fi
     systemctl restart enra-network.service
-    systemctl reset-failed enra-ap.service 2>/dev/null || true
-    systemctl restart enra-ap.service
-    wait_for_ap_mode "$WIFI_IF" ||
-        die "ENRA hostapd did not put $WIFI_IF into AP mode. Inspect: journalctl -u enra-ap.service -n 60 --no-pager"
-    if [[ "$NETWORK_MODE" == "routed" ]]; then
-        systemctl restart enra-dnsmasq.service
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then
+        systemctl reset-failed enra-ap.service 2>/dev/null || true
+        systemctl restart enra-ap.service
+        wait_for_ap_mode "$WIFI_IF" ||
+            die "ENRA hostapd did not put $WIFI_IF into AP mode. Inspect: journalctl -u enra-ap.service -n 60 --no-pager"
     fi
+    if [[ "$NETWORK_MODE" == "routed" ]]; then systemctl restart enra-dnsmasq.service; fi
     mkdir -p /run/enra
-    touch /run/enra/wifi-ready
+    touch "$READY_MARKER"
     systemctl start enra-link-monitor.service
     systemctl restart enra-hotplug-scan.service ||
         warn "Automatic NIC scan failed. Inspect journalctl -u enra-hotplug-scan.service."
@@ -3025,6 +3328,7 @@ setup_wifi() {
     require_root setup-wifi
     require_systemd
     load_config
+    [[ "$ACCESS_MODE" == "wifi" ]] || die "Wi-Fi settings are unavailable in wired-only mode. Run 'sudo enra setup' to switch access modes."
     configure_radio
     configure_security
     write_configuration
