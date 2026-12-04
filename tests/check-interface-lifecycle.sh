@@ -28,6 +28,7 @@ require_rule "Wired-only segments resolve saved adapter identities before startu
 require_rule "Wired segments refuse an interface name reused by different hardware" 'Refusing to use $old_iface for ${SEGMENT_NAMES[$i]}'
 require_rule "Wired hotplug handling validates configured adapter identities first" 'resolve_wired_segment_interfaces || return 0'
 require_rule "Wired segment recovery rebuilds DHCP/DNS bindings" 'write_dnsmasq_config || { warn "Could not update DHCP/DNS bindings after wired LAN adapter recovery.'
+require_rule "Replaced interface names are returned to NetworkManager" 'release_interface_to_network_manager "$old_iface"'
 require_rule "Renamed routed Ethernet adapters restore their saved segment" 'Restoring saved Ethernet segment'
 require_rule "Saved Ethernet segment matching uses the saved MAC" '"$mac" == "${SEGMENT_MACS[$index]:-}"'
 require_rule "Linux link events are monitored continuously" 'ip monitor link'
