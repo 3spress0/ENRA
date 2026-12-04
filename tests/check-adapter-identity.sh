@@ -217,8 +217,10 @@ UPLINK_MAC="02:00:00:00:03:03"
 SEGMENT_IFACES=(wlan0 ens34)
 SEGMENT_MACS=("02:00:00:00:03:01" "02:00:00:00:03:02")
 SEGMENT_NAMES=("Wi-Fi" "Ethernet 1")
-# These inputs are consumed by the dynamically sourced ENRA helper.
-: "$ACCESS_MODE" "$WIFI_IF" "${SEGMENT_NAMES[@]}"
+[[ "$ACCESS_MODE" == "wifi" && "$WIFI_IF" == "wlan0" && "${SEGMENT_NAMES[0]}" == "Wi-Fi" ]] || {
+    printf '[FAIL] Wi-Fi adapter identity test fixture was not initialized correctly.\\n' >&2
+    exit 1
+}
 ENRA_INTERFACE_REBOUND=no
 resolve_wired_segment_interfaces
 [[ "${SEGMENT_IFACES[0]}" == "wlan0" && "${SEGMENT_IFACES[1]}" == "ens34" ]] || {
