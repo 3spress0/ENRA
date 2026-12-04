@@ -180,4 +180,24 @@ resolve_wired_segment_interfaces
 }
 printf '[PASS] Missing wired segments are restored when their original adapter returns under a new name.\n'
 
+# Wi-Fi mode can also contain additional wired routed segments. Never apply
+# an Ethernet MAC recovery to the Wi-Fi segment at index zero.
+ENRA_SYS_CLASS_NET="$TMP_DIR/sys-wifi-segments"
+mkdir -p "$ENRA_SYS_CLASS_NET"
+make_nic enp1s0 "02:00:00:00:03:01"
+make_nic ens34 "02:00:00:00:03:02"
+ACCESS_MODE=wifi
+WIFI_IF=wlan0
+UPLINK_IF=ens33
+UPLINK_MAC="02:00:00:00:03:03"
+SEGMENT_IFACES=(wlan0 ens34)
+SEGMENT_MACS=("02:00:00:00:03:01" "02:00:00:00:03:02")
+SEGMENT_NAMES=("Wi-Fi" "Ethernet 1")
+ENRA_INTERFACE_REBOUND=no
+resolve_wired_segment_interfaces
+[[ "${SEGMENT_IFACES[0]}" == "wlan0" && "${SEGMENT_IFACES[1]}" == "ens34" ]] || {
+    printf '[FAIL] Wired adapter recovery modified the Wi-Fi segment.\n' >&2
+    exit 1
+}
+printf '[PASS] Wired adapter recovery skips the Wi-Fi segment in Wi-Fi routed mode.\n'
 printf 'ENRA adapter identity tests passed.\n'
