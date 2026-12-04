@@ -243,8 +243,9 @@ wait_for_ap_mode() {
 
 interface_mac() {
     local iface="$1"
-    [[ -r "/sys/class/net/$iface/address" ]] || return 1
-    tr '[:upper:]' '[:lower:]' < "/sys/class/net/$iface/address"
+    local class_net="${ENRA_SYS_CLASS_NET:-/sys/class/net}"
+    [[ -r "$class_net/$iface/address" ]] || return 1
+    tr '[:upper:]' '[:lower:]' < "$class_net/$iface/address"
 }
 
 replace_interface_directive() {
@@ -408,15 +409,19 @@ resolve_wireless_interface() {
 
 resolve_uplink_interface() {
     local old_iface="$UPLINK_IF" iface candidate="" candidate_type mac iface_path
+    local class_net="${ENRA_SYS_CLASS_NET:-/sys/class/net}"
+
     if [[ -n "$UPLINK_IF" ]] && ip link show dev "$UPLINK_IF" >/dev/null 2>&1; then
         mac="$(interface_mac "$UPLINK_IF" 2>/dev/null || true)"
-        if [[ -n "$mac" && "$mac" != "${UPLINK_MAC:-}" ]]; then
-            [[ -z "${UPLINK_MAC:-}" ]] || ENRA_INTERFACE_REBOUND=yes
-            UPLINK_MAC="$mac"
-            save_main_config
-            log "Saved upstream adapter identity: $UPLINK_IF ($UPLINK_MAC)."
+        if [[ -z "${UPLINK_MAC:-}" || "$mac" == "$UPLINK_MAC" ]]; then
+            if [[ -n "$mac" && -z "${UPLINK_MAC:-}" ]]; then
+                UPLINK_MAC="$mac"
+                save_main_config
+                log "Saved upstream adapter identity: $UPLINK_IF ($UPLINK_MAC)."
+            fi
+            return 0
         fi
-        return 0
+        warn "Configured upstream interface name $UPLINK_IF now belongs to a different adapter (${mac:-MAC unavailable}). Searching for the saved adapter $UPLINK_MAC."
     fi
 
     [[ -n "${UPLINK_MAC:-}" ]] || {
@@ -424,7 +429,7 @@ resolve_uplink_interface() {
         return 1
     }
 
-    for iface_path in /sys/class/net/*; do
+    for iface_path in "$class_net"/*; do
         [[ -d "$iface_path" ]] || continue
         iface="${iface_path##*/}"
         [[ "$iface" != "lo" && "$iface" != "$BRIDGE_IF" && "$iface" != "$WIFI_IF" ]] || continue
@@ -438,7 +443,7 @@ resolve_uplink_interface() {
     done
 
     if [[ -z "$candidate" ]]; then
-        warn "The configured upstream adapter ($UPLINK_MAC) is not currently present."
+        warn "The saved upstream adapter ($UPLINK_MAC) is not currently present. Refusing to claim a different adapter; run 'enra setup' to choose a replacement."
         return 1
     fi
 
