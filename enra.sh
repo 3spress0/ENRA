@@ -2432,7 +2432,13 @@ validate() {
 
     load_config
     local item i
-    for item in NETWORK_MODE WIFI_IF UPLINK_IF SSID SSID_HEX COUNTRY_CODE BAND CHANNEL SECURITY; do
+    local -a required_items=(NETWORK_MODE ACCESS_MODE UPLINK_IF)
+    local -a required_commands=(ip systemctl)
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then
+        required_items+=(WIFI_IF SSID SSID_HEX COUNTRY_CODE BAND CHANNEL SECURITY)
+        required_commands+=(iw hostapd)
+    fi
+    for item in "${required_items[@]}"; do
         [[ -n "${!item:-}" ]] &&
             validate_check pass "Configuration value $item is present." ||
             validate_check fail "Configuration value $item is missing."
@@ -2449,24 +2455,28 @@ validate() {
         validate_check pass "Inter-segment traffic is disabled (segments remain isolated)."
     fi
 
-    for item in ip iw hostapd systemctl; do
+    for item in "${required_commands[@]}"; do
         command -v "$item" >/dev/null 2>&1 &&
             validate_check pass "Required command found: $item." ||
             validate_check fail "Required command is missing: $item."
     done
 
-    if [[ -n "$WIFI_IF" ]] && ip link show dev "$WIFI_IF" >/dev/null 2>&1; then
-        validate_check pass "Wireless interface exists: $WIFI_IF."
-        supports_ap_mode "$WIFI_IF" &&
-            validate_check pass "$WIFI_IF advertises AP mode." ||
-            validate_check fail "$WIFI_IF does not advertise AP mode."
-        if iw dev "$WIFI_IF" info 2>/dev/null | grep -qE '^[[:space:]]*type AP$'; then
-            validate_check pass "$WIFI_IF is operating in AP mode."
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then
+        if [[ -n "$WIFI_IF" ]] && ip link show dev "$WIFI_IF" >/dev/null 2>&1; then
+            validate_check pass "Wireless interface exists: $WIFI_IF."
+            supports_ap_mode "$WIFI_IF" &&
+                validate_check pass "$WIFI_IF advertises AP mode." ||
+                validate_check fail "$WIFI_IF does not advertise AP mode."
+            if iw dev "$WIFI_IF" info 2>/dev/null | grep -qE '^[[:space:]]*type AP$'; then
+                validate_check pass "$WIFI_IF is operating in AP mode."
+            else
+                validate_check warn "$WIFI_IF is not currently in AP mode. Check enra-ap.service."
+            fi
         else
-            validate_check warn "$WIFI_IF is not currently in AP mode. Check enra-ap.service."
+            validate_check fail "Wireless interface is missing: ${WIFI_IF:-unset}."
         fi
     else
-        validate_check fail "Wireless interface is missing: ${WIFI_IF:-unset}."
+        validate_check pass "Wired-only access selected; no Wi-Fi adapter is required."
     fi
 
     if [[ -n "$UPLINK_IF" ]] && ip link show dev "$UPLINK_IF" >/dev/null 2>&1; then
@@ -2480,9 +2490,11 @@ validate() {
         validate_check warn "Bridge uplink interface is missing: ${UPLINK_IF:-unset}. The Wi-Fi access point remains available without wired backhaul."
     fi
 
-    [[ -s "$HOSTAPD_FILE" ]] &&
-        validate_check pass "ENRA hostapd configuration exists." ||
-        validate_check fail "ENRA hostapd configuration is missing or empty: $HOSTAPD_FILE"
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then
+        [[ -s "$HOSTAPD_FILE" ]] &&
+            validate_check pass "ENRA hostapd configuration exists." ||
+            validate_check fail "ENRA hostapd configuration is missing or empty: $HOSTAPD_FILE"
+    fi
 
     ENRA_RUNTIME_READY=yes
     configured_interfaces_ready || ENRA_RUNTIME_READY=no
@@ -2592,7 +2604,7 @@ validate() {
     validate_service "Link monitor" enra-link-monitor.service
     validate_service "NIC integration scan" enra-hotplug-scan.service
     validate_service "Network" enra-network.service
-    validate_service "Access point" enra-ap.service
+    if [[ "$ACCESS_MODE" == "wifi" ]]; then validate_service "Access point" enra-ap.service; fi
     if [[ "$NETWORK_MODE" == "routed" ]]; then
         validate_service "DHCP/DNS" enra-dnsmasq.service
     fi
