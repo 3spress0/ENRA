@@ -339,16 +339,20 @@ resolve_wireless_interface() {
 
     if [[ -n "$WIFI_IF" ]] && iw dev "$WIFI_IF" info >/dev/null 2>&1 && supports_ap_mode "$WIFI_IF"; then
         mac="$(interface_mac "$WIFI_IF" 2>/dev/null || true)"
-        if [[ -n "$mac" && ( "$mac" != "${WIFI_MAC:-}" || ( "$NETWORK_MODE" == "routed" && "$mac" != "${SEGMENT_MACS[0]:-}" ) ) ]]; then
-            [[ -z "${WIFI_MAC:-}" ]] || ENRA_INTERFACE_REBOUND=yes
-            WIFI_MAC="$mac"
-            if [[ "$NETWORK_MODE" == "routed" ]]; then
-                SEGMENT_MACS[0]="$mac"
+        if [[ -n "${WIFI_MAC:-}" && "$mac" != "$WIFI_MAC" ]]; then
+            warn "Configured Wi-Fi interface name $WIFI_IF now refers to a different adapter (${mac:-MAC unavailable}). Searching for the saved adapter $WIFI_MAC."
+        else
+            if [[ -n "$mac" && ( "$mac" != "${WIFI_MAC:-}" || ( "$NETWORK_MODE" == "routed" && "$mac" != "${SEGMENT_MACS[0]:-}" ) ) ]]; then
+                [[ -z "${WIFI_MAC:-}" ]] || ENRA_INTERFACE_REBOUND=yes
+                WIFI_MAC="$mac"
+                if [[ "$NETWORK_MODE" == "routed" ]]; then
+                    SEGMENT_MACS[0]="$mac"
+                fi
+                save_main_config
+                log "Saved Wi-Fi adapter identity: $WIFI_IF ($WIFI_MAC)."
             fi
-            save_main_config
-            log "Saved Wi-Fi adapter identity: $WIFI_IF ($WIFI_MAC)."
+            return 0
         fi
-        return 0
     fi
 
     if [[ -n "${WIFI_MAC:-}" ]]; then
