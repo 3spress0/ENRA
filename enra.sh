@@ -248,6 +248,13 @@ interface_mac() {
     tr '[:upper:]' '[:lower:]' < "$class_net/$iface/address"
 }
 
+release_interface_to_network_manager() {
+    local iface="$1"
+    [[ -n "$iface" ]] || return 0
+    command -v nmcli >/dev/null 2>&1 || return 0
+    nmcli device set "$iface" managed yes >/dev/null 2>&1 || true
+}
+
 replace_interface_directive() {
     local file="$1" old_iface="$2" new_iface="$3" directive="$4" temp mode
     [[ -f "$file" && -n "$old_iface" && "$old_iface" != "$new_iface" ]] || return 0
@@ -407,6 +414,7 @@ resolve_wireless_interface() {
     save_main_config
     configure_network_manager
     configure_networkd_unmanaged
+    [[ "$old_iface" == "$candidate" ]] || release_interface_to_network_manager "$old_iface"
     success "Bound ENRA to detected Wi-Fi adapter $WIFI_IF ($WIFI_MAC)."
     return 0
 }
@@ -457,6 +465,7 @@ resolve_uplink_interface() {
     save_main_config
     configure_network_manager
     configure_networkd_unmanaged
+    [[ "$old_iface" == "$candidate" ]] || release_interface_to_network_manager "$old_iface"
     success "Rebound ENRA upstream to adapter $UPLINK_IF ($UPLINK_MAC)."
     return 0
 }
@@ -529,6 +538,9 @@ resolve_wired_segment_interfaces() {
         write_dnsmasq_config || { warn "Could not update DHCP/DNS bindings after wired LAN adapter recovery."; return 1; }
         configure_network_manager
         configure_networkd_unmanaged
+        if [[ -n "$old_iface" && "$old_iface" != "${SEGMENT_IFACES[$i]}" ]]; then
+            release_interface_to_network_manager "$old_iface"
+        fi
     fi
     return 0
 }
