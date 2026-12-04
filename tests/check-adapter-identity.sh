@@ -209,7 +209,7 @@ SEGMENT_IFACES=(wlan0 ens34)
 SEGMENT_MACS=("02:00:00:00:03:01" "02:00:00:00:03:02")
 SEGMENT_NAMES=("Wi-Fi" "Ethernet 1")
 [[ "$ACCESS_MODE" == "wifi" && "$WIFI_IF" == "wlan0" && "${SEGMENT_NAMES[0]}" == "Wi-Fi" ]] || {
-    printf '[FAIL] Wi-Fi adapter identity test fixture was not initialized correctly.\\n' >&2
+    printf '[FAIL] Wi-Fi adapter identity test fixture was not initialized correctly.\n' >&2
     exit 1
 }
 ENRA_INTERFACE_REBOUND=no
