@@ -42,6 +42,12 @@ awk '
 ' "$ENRA_SCRIPT" >> "$TMP_DIR/helpers.sh"
 
 awk '
+    /^release_interface_to_network_manager\(\) \{/ { active = 1 }
+    active { print }
+    active && /^}/ { exit }
+' "$ENRA_SCRIPT" >> "$TMP_DIR/helpers.sh"
+
+awk '
     /^resolve_uplink_interface\(\) \{/ { active = 1 }
     active { print }
     active && /^}/ { exit }
@@ -53,6 +59,14 @@ awk '
     active && /^}/ { exit }
 ' "$ENRA_SCRIPT" >> "$TMP_DIR/helpers.sh"
 
+mkdir -p "$TMP_DIR/bin"
+cat > "$TMP_DIR/bin/nmcli" <<'NMCLI'
+#!/usr/bin/env bash
+printf '%s\n' "$3" >> "$ENRA_TEST_RELEASED"
+NMCLI
+chmod +x "$TMP_DIR/bin/nmcli"
+export ENRA_TEST_RELEASED="$TMP_DIR/released-ifaces"
+export PATH="$TMP_DIR/bin:$PATH"
 source "$TMP_DIR/helpers.sh"
 
 make_nic() {
@@ -78,6 +92,10 @@ resolve_uplink_interface
 }
 [[ "$UPLINK_MAC" == "02:00:00:00:00:01" && "$ENRA_INTERFACE_REBOUND" == "yes" ]] || {
     printf '[FAIL] Upstream adapter identity was not preserved during rebinding.\n' >&2
+    exit 1
+}
+grep -Fxq 'ens33' "$ENRA_TEST_RELEASED" || {
+    printf '[FAIL] Replaced upstream interface was not returned to NetworkManager.\n' >&2
     exit 1
 }
 printf '[PASS] Upstream follows its saved MAC when Linux reuses an interface name.\n'
@@ -122,16 +140,18 @@ ENRA_SYS_CLASS_NET="$TMP_DIR/sys-segment-rebind"
 mkdir -p "$ENRA_SYS_CLASS_NET"
 make_nic ens34 "02:00:00:00:01:02"
 make_nic enp6s0 "02:00:00:00:01:01"
+make_nic ens38 "02:00:00:00:02:02"
+make_nic enp7s0 "02:00:00:00:02:01"
 UPLINK_IF=ens33
 WIFI_IF=""
-SEGMENT_IFACES=(ens34)
-SEGMENT_MACS=("02:00:00:00:01:01")
-SEGMENT_NAMES=("Ethernet 1")
+SEGMENT_IFACES=(ens34 ens38)
+SEGMENT_MACS=("02:00:00:00:01:01" "02:00:00:00:02:01")
+SEGMENT_NAMES=("Ethernet 1" "Ethernet 2")
 ENRA_INTERFACE_REBOUND=no
 SAVED=no
 DNSMASQ_WRITTEN=no
 resolve_wired_segment_interfaces
-[[ "${SEGMENT_IFACES[0]}" == "enp6s0" ]] || {
+[[ "${SEGMENT_IFACES[0]}" == "enp6s0" && "${SEGMENT_IFACES[1]}" == "enp7s0" ]] || {
     printf '[FAIL] Wired segment did not follow its saved MAC after an interface rename.\n' >&2
     exit 1
 }
@@ -141,6 +161,10 @@ resolve_wired_segment_interfaces
 }
 [[ "$SAVED" == "yes" && "$DNSMASQ_WRITTEN" == "yes" ]] || {
     printf '[FAIL] Recovered wired segment was not persisted to config and DHCP/DNS.\n' >&2
+    exit 1
+}
+grep -Fxq 'ens34' "$ENRA_TEST_RELEASED" && grep -Fxq 'ens38' "$ENRA_TEST_RELEASED" || {
+    printf '[FAIL] Not all replaced LAN interface names were returned to NetworkManager.\n' >&2
     exit 1
 }
 printf '[PASS] Wired LAN segments recover by saved MAC after an interface rename.\n'
