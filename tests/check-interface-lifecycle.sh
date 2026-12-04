@@ -24,6 +24,10 @@ require_rule "Wi-Fi adapters are rebound using saved MAC identity" 'if [[ "$mac"
 require_rule "Ethernet and Wi-Fi uplinks are rebound using saved MAC identity" 'if [[ -n "$mac" && "$mac" == "$UPLINK_MAC" ]]; then'
 require_rule "Existing upstream names are checked against saved MAC identity" 'Configured upstream interface name $UPLINK_IF now belongs to a different adapter'
 require_rule "A missing saved upstream adapter is not replaced by an unrelated NIC" "Refusing to claim a different adapter; run 'enra setup' to choose a replacement."
+require_rule "Wired-only segments resolve saved adapter identities before startup" 'resolve_wired_segment_interfaces || wifi_ready=no'
+require_rule "Wired segments refuse an interface name reused by different hardware" 'Refusing to use $old_iface for ${SEGMENT_NAMES[$i]}'
+require_rule "Wired hotplug handling validates configured adapter identities first" 'resolve_wired_segment_interfaces || return 0'
+require_rule "Wired segment recovery rebuilds DHCP/DNS bindings" 'write_dnsmasq_config || { warn "Could not update DHCP/DNS bindings after wired LAN adapter recovery.'
 require_rule "Renamed routed Ethernet adapters restore their saved segment" 'Restoring saved Ethernet segment'
 require_rule "Saved Ethernet segment matching uses the saved MAC" '"$mac" == "${SEGMENT_MACS[$index]:-}"'
 require_rule "Linux link events are monitored continuously" 'ip monitor link'
