@@ -45,6 +45,12 @@ awk '
     active && /^}/ { exit }
 ' "$ENRA_SCRIPT" >> "$TMP_DIR/helpers.sh"
 
+awk '
+    /^resolve_wired_segment_interfaces\(\) \{/ { active = 1 }
+    active { print }
+    active && /^}/ { exit }
+' "$ENRA_SCRIPT" >> "$TMP_DIR/helpers.sh"
+
 source "$TMP_DIR/helpers.sh"
 
 make_nic() {
@@ -106,5 +112,70 @@ resolve_uplink_interface
     exit 1
 }
 printf '[PASS] Legacy configurations without a saved MAC are migrated safely.\n'
+
+
+# A configured LAN name is reused by different hardware. ENRA must recover
+# the saved LAN adapter by MAC rather than assign the segment to the new NIC.
+ENRA_SYS_CLASS_NET="$TMP_DIR/sys-segment-rebind"
+mkdir -p "$ENRA_SYS_CLASS_NET"
+make_nic ens34 "02:00:00:00:01:02"
+make_nic enp6s0 "02:00:00:00:01:01"
+UPLINK_IF=ens33
+WIFI_IF=""
+SEGMENT_IFACES=(ens34)
+SEGMENT_MACS=("02:00:00:00:01:01")
+SEGMENT_NAMES=("Ethernet 1")
+ENRA_INTERFACE_REBOUND=no
+SAVED=no
+DNSMASQ_WRITTEN=no
+resolve_wired_segment_interfaces
+[[ "${SEGMENT_IFACES[0]}" == "enp6s0" ]] || {
+    printf '[FAIL] Wired segment did not follow its saved MAC after an interface rename.\n' >&2
+    exit 1
+}
+[[ "${SEGMENT_MACS[0]}" == "02:00:00:00:01:01" && "$ENRA_INTERFACE_REBOUND" == "yes" ]] || {
+    printf '[FAIL] Wired segment identity was not preserved during recovery.\n' >&2
+    exit 1
+}
+[[ "$SAVED" == "yes" && "$DNSMASQ_WRITTEN" == "yes" ]] || {
+    printf '[FAIL] Recovered wired segment was not persisted to config and DHCP/DNS.\n' >&2
+    exit 1
+}
+printf '[PASS] Wired LAN segments recover by saved MAC after an interface rename.\n'
+
+# Never claim the wrong physical port when the saved LAN adapter is absent.
+ENRA_SYS_CLASS_NET="$TMP_DIR/sys-segment-mismatch"
+mkdir -p "$ENRA_SYS_CLASS_NET"
+make_nic eth1 "02:00:00:00:01:09"
+SEGMENT_IFACES=(eth1)
+SEGMENT_MACS=("02:00:00:00:01:01")
+SEGMENT_NAMES=("Ethernet 1")
+ENRA_INTERFACE_REBOUND=no
+if resolve_wired_segment_interfaces; then
+    printf '[FAIL] ENRA claimed a different Ethernet adapter for a saved LAN segment.\n' >&2
+    exit 1
+fi
+[[ "${SEGMENT_IFACES[0]}" == "eth1" && "${SEGMENT_MACS[0]}" == "02:00:00:00:01:01" ]] || {
+    printf '[FAIL] Missing wired adapter identity was overwritten.\n' >&2
+    exit 1
+}
+printf '[PASS] ENRA refuses to assign a reused interface name to the wrong LAN segment.\n'
+
+# A missing segment with a saved MAC can still be restored under a new name.
+ENRA_SYS_CLASS_NET="$TMP_DIR/sys-segment-rename"
+mkdir -p "$ENRA_SYS_CLASS_NET"
+make_nic enp8s0 "02:00:00:00:02:01"
+SEGMENT_IFACES=(eth9)
+SEGMENT_MACS=("02:00:00:00:02:01")
+SEGMENT_NAMES=("Ethernet 2")
+ENRA_INTERFACE_REBOUND=no
+SAVED=no
+DNSMASQ_WRITTEN=no
+resolve_wired_segment_interfaces
+[[ "${SEGMENT_IFACES[0]}" == "enp8s0" ]] || {
+    printf '[FAIL] Missing wired segment was not restored by its saved MAC.\n' >&2
+    exit 1
+}
+printf '[PASS] Missing wired segments are restored when their original adapter returns under a new name.\n'
 
 printf 'ENRA adapter identity tests passed.\n'
