@@ -58,4 +58,4 @@ jobs:
         run: bash tests/integration-dhcp.sh
 
       - name: Lint setup script
-        run: shellcheck --severity=warning enra.sh install.sh update.sh tests/check-firewall-policy.sh tests/check-interface-lifecycle.sh tests/check-setup-wizard.sh tests/check-ap-mode.sh tests/integration-firewall.sh tests/integration-segment-pairs.sh tests/integration-link-events.sh tests/integration-bridge-addresses.sh tests/integration-mode-migration.sh tests/integration-dhcp.sh
+        run: shellcheck --severity=warning enra.sh install.sh update.sh tests/check-firewall-policy.sh tests/check-interface-lifecycle.sh tests/check-setup-wizard.sh tests/check-ap-mode.sh tests/check-adapter-identity.sh tests/integration-firewall.sh tests/integration-segment-pairs.sh tests/integration-link-events.sh tests/integration-bridge-addresses.sh tests/integration-mode-migration.sh tests/integration-dhcp.sh
