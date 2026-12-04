@@ -1329,7 +1329,7 @@ EOF
 [Unit]
 Description=ENRA monitor for network adapter and carrier changes
 Wants=network-pre.target
-After=network-pre.target systemd-udevd.service enra-devices.service enra-network.service enra-ap.service enra-dnsmasq.service
+After=network-pre.target systemd-udevd.service enra-devices.service enra-network.service enra-dnsmasq.service
 
 [Service]
 Type=simple
@@ -1804,7 +1804,11 @@ hotplug_add() (
     index="${#SEGMENT_IFACES[@]}"
     SEGMENT_IFACES+=("$iface")
     SEGMENT_MACS+=("$(interface_mac "$iface" 2>/dev/null || true)")
-    SEGMENT_NAMES+=("Ethernet $index")
+    if [[ "$ACCESS_MODE" == "wired" ]]; then
+        SEGMENT_NAMES+=("Ethernet $((index + 1))")
+    else
+        SEGMENT_NAMES+=("Ethernet $((index + 1))")
+    fi
     SEGMENT_GATEWAYS+=("$gateway")
     SEGMENT_PREFIXES+=("$prefix")
     SEGMENT_NETWORKS+=("$network")
@@ -2634,7 +2638,7 @@ start() {
 stop() {
     require_root stop
     systemctl stop enra-link-monitor.service 'enra-hotplug@*.service' enra-hotplug-scan.service enra-dnsmasq.service enra-ap.service enra-network.service 2>/dev/null || true
-    rm -f /run/enra/wifi-ready
+    rm -f /run/enra/wifi-ready /run/enra/network-ready
 }
 remove_segment() {
     require_root remove-segment
@@ -2657,7 +2661,7 @@ remove_segment() {
     local first_removable=1
     [[ "$ACCESS_MODE" != "wired" ]] || first_removable=0
     (( index >= first_removable )) ||
-        die "$iface is not a removable Ethernet segment. The primary Wi-Fi segment cannot be removed."
+        die "$iface is not a removable segment in the current access mode."
     (( ${#SEGMENT_IFACES[@]} > 1 )) || die "At least one routed LAN segment must remain configured."
 
     read -r -p "Remove routed segment $iface and exclude it from automatic discovery? [y/N] " answer
@@ -2772,7 +2776,7 @@ disable_services() {
     rm -f /etc/udev/rules.d/90-enra-hotplug.rules
     udevadm control --reload-rules 2>/dev/null || true
     systemctl stop 'enra-hotplug@*.service' "${units[@]}" 2>/dev/null || true
-    rm -f /run/enra/wifi-ready
+    rm -f /run/enra/wifi-ready /run/enra/network-ready
     if (("${#units[@]}" > 0)); then
         systemctl disable "${units[@]}" >/dev/null || true
     fi
@@ -3211,6 +3215,7 @@ setup_wifi() {
     require_root setup-wifi
     require_systemd
     load_config
+    [[ "$ACCESS_MODE" == "wifi" ]] || die "Wi-Fi settings are unavailable in wired-only mode. Run 'sudo enra setup' to switch access modes."
     configure_radio
     configure_security
     write_configuration
