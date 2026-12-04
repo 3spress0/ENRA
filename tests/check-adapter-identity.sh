@@ -24,6 +24,9 @@ interface_type_label() {
 }
 save_main_config() { SAVED=yes; }
 write_dnsmasq_config() { DNSMASQ_WRITTEN=yes; }
+release_interface_to_network_manager() {
+    printf '%s\n' "$1" >> "$ENRA_TEST_RELEASED"
+}
 configure_network_manager() { :; }
 configure_networkd_unmanaged() { :; }
 log() { :; }
@@ -41,11 +44,6 @@ awk '
     active && /^}/ { exit }
 ' "$ENRA_SCRIPT" >> "$TMP_DIR/helpers.sh"
 
-awk '
-    /^release_interface_to_network_manager\(\) \{/ { active = 1 }
-    active { print }
-    active && /^}/ { exit }
-' "$ENRA_SCRIPT" >> "$TMP_DIR/helpers.sh"
 
 awk '
     /^resolve_uplink_interface\(\) \{/ { active = 1 }
@@ -59,14 +57,7 @@ awk '
     active && /^}/ { exit }
 ' "$ENRA_SCRIPT" >> "$TMP_DIR/helpers.sh"
 
-mkdir -p "$TMP_DIR/bin"
-cat > "$TMP_DIR/bin/nmcli" <<'NMCLI'
-#!/usr/bin/env bash
-printf '%s\n' "$3" >> "$ENRA_TEST_RELEASED"
-NMCLI
-chmod +x "$TMP_DIR/bin/nmcli"
 export ENRA_TEST_RELEASED="$TMP_DIR/released-ifaces"
-export PATH="$TMP_DIR/bin:$PATH"
 source "$TMP_DIR/helpers.sh"
 
 make_nic() {
@@ -217,6 +208,10 @@ UPLINK_MAC="02:00:00:00:03:03"
 SEGMENT_IFACES=(wlan0 ens34)
 SEGMENT_MACS=("02:00:00:00:03:01" "02:00:00:00:03:02")
 SEGMENT_NAMES=("Wi-Fi" "Ethernet 1")
+[[ "$ACCESS_MODE" == "wifi" && "$WIFI_IF" == "wlan0" && "${SEGMENT_NAMES[0]}" == "Wi-Fi" ]] || {
+    printf '[FAIL] Wi-Fi adapter identity test fixture was not initialized correctly.\n' >&2
+    exit 1
+}
 ENRA_INTERFACE_REBOUND=no
 resolve_wired_segment_interfaces
 [[ "${SEGMENT_IFACES[0]}" == "wlan0" && "${SEGMENT_IFACES[1]}" == "ens34" ]] || {
