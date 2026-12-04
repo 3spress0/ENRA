@@ -212,13 +212,13 @@ make_nic enp1s0 "02:00:00:00:03:01"
 make_nic ens34 "02:00:00:00:03:02"
 ACCESS_MODE=wifi
 WIFI_IF=wlan0
-# These inputs are consumed by the dynamically sourced ENRA helper.
-: "$ACCESS_MODE" "$WIFI_IF" "${SEGMENT_NAMES[@]}"
 UPLINK_IF=ens33
 UPLINK_MAC="02:00:00:00:03:03"
 SEGMENT_IFACES=(wlan0 ens34)
 SEGMENT_MACS=("02:00:00:00:03:01" "02:00:00:00:03:02")
 SEGMENT_NAMES=("Wi-Fi" "Ethernet 1")
+# These inputs are consumed by the dynamically sourced ENRA helper.
+: "$ACCESS_MODE" "$WIFI_IF" "${SEGMENT_NAMES[@]}"
 ENRA_INTERFACE_REBOUND=no
 resolve_wired_segment_interfaces
 [[ "${SEGMENT_IFACES[0]}" == "wlan0" && "${SEGMENT_IFACES[1]}" == "ens34" ]] || {
