@@ -136,8 +136,9 @@ install_packages() {
         apt:base)
             export DEBIAN_FRONTEND=noninteractive
             apt-get update
-            apt-get install -y hostapd iw rfkill iproute2 usbutils wireless-regdb python3
+            apt-get install -y iw iproute2 python3
             ;;
+        apt:wifi) apt-get install -y hostapd rfkill usbutils wireless-regdb ;;
         apt:routed) apt-get install -y dnsmasq-base nftables ;;
         apt:build)
             export DEBIAN_FRONTEND=noninteractive
@@ -152,7 +153,8 @@ install_packages() {
                 return 2
             }
             ;;
-        dnf:base) dnf install -y hostapd iw rfkill iproute usbutils python3 ;;
+        dnf:base) dnf install -y iw iproute python3 ;;
+        dnf:wifi) dnf install -y hostapd rfkill usbutils ;;
         dnf:routed) dnf install -y dnsmasq nftables ;;
         dnf:build)
             if dnf install -y gcc make bc dkms git "kernel-devel-$(uname -r)"; then
@@ -166,13 +168,15 @@ install_packages() {
                 return 2
             }
             ;;
-        pacman:base) pacman -Sy --needed --noconfirm hostapd iw rfkill iproute2 usbutils python ;;
+        pacman:base) pacman -Sy --needed --noconfirm iw iproute2 python ;;
+        pacman:wifi) pacman -S --needed --noconfirm hostapd rfkill usbutils wireless-regdb ;;
         pacman:routed) pacman -S --needed --noconfirm dnsmasq nftables ;;
         pacman:build) pacman -S --needed --noconfirm base-devel bc dkms git linux-headers ;;
         zypper:base)
             zypper --non-interactive refresh
-            zypper --non-interactive install --no-recommends hostapd iw rfkill iproute2 usbutils python3
+            zypper --non-interactive install --no-recommends iw iproute2 python3
             ;;
+        zypper:wifi) zypper --non-interactive install --no-recommends hostapd rfkill usbutils wireless-regdb ;;
         zypper:routed) zypper --non-interactive install --no-recommends dnsmasq nftables ;;
         zypper:build)
             if zypper --non-interactive install --no-recommends gcc make bc dkms git "kernel-devel-$(uname -r)"; then
@@ -1435,6 +1439,7 @@ setup_full() {
     command -v ip >/dev/null 2>&1 || die "iproute2 is required."
     choose_access_mode
     if [[ "$ACCESS_MODE" == "wifi" ]]; then
+        install_packages wifi
         command -v iw >/dev/null 2>&1 || die "iw is required for Wi-Fi access-point mode."
         command -v hostapd >/dev/null 2>&1 || die "hostapd is required for Wi-Fi access-point mode."
         local usb_list
