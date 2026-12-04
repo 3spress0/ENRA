@@ -141,7 +141,7 @@ The wizard recommends WPA2/WPA3 transition mode for compatibility. Choose WPA3-o
 
 ## Hardware detection and recovery
 
-ENRA identifies configured Wi-Fi and Ethernet adapters by MAC address, allowing it to recover when Linux changes an interface name after a reboot or USB replug.
+ENRA identifies configured Wi-Fi and Ethernet adapters by MAC address, allowing it to recover when Linux changes an interface name after a reboot or USB replug. Before reusing a configured interface name, ENRA checks that it still belongs to the saved adapter. If the original upstream or wired LAN adapter is absent, ENRA refuses to assign that role to unrelated hardware. When the original adapter returns under a new name, ENRA restores its saved role and updates DHCP/DNS bindings.
 
 A persistent link monitor reacts to adapter and cable events. Disconnecting an Ethernet cable does not stop the Wi-Fi access point:
 
