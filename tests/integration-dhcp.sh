@@ -138,7 +138,7 @@ run_devices() {
         source "$ENRA_TEST_ROOT/enra.sh"
         require_root() { :; }
         devices "$@"
-    '
+    ' enra-test "$@"
 }
 
 assert_unchanged() {
