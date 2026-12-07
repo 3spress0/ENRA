@@ -2374,15 +2374,24 @@ PY
             warn "Skipping invalid upstream access rule: $access_rule"
             continue
         fi
+
         case "$access_protocol" in
             tcp|udp)
-                upstream_access_rules+="$upstream_access_separator"'iifname "'"$UPLINK_IF"'" oifname "'"$access_iface"'" ip saddr '"$access_source"' ip daddr '"$access_destination"' '"$access_protocol"' dport '"$access_port"' ct state { new, established } accept'
+                access_nft_rule="iifname \"$UPLINK_IF\" oifname \"$access_iface\" ip saddr $access_source ip daddr $access_destination $access_protocol dport $access_port ct state { new, established } accept"
                 ;;
             icmp)
-                upstream_access_rules+="$upstream_access_separator"'iifname "'"$UPLINK_IF"'" oifname "'"$access_iface"'" ip saddr '"$access_source"' ip daddr '"$access_destination"' ip protocol icmp icmp type echo-request ct state { new, established } accept'
+                access_nft_rule="iifname \"$UPLINK_IF\" oifname \"$access_iface\" ip saddr $access_source ip daddr $access_destination ip protocol icmp icmp type echo-request ct state { new, established } accept"
                 ;;
         esac
-        upstream_access_separator=
+        if [[ -n "$upstream_access_rules" ]]; then
+            upstream_access_rules+=$'\\n        '
+        fi
+        upstream_access_rules+="$access_nft_rule"
+        access_nft_rule=""
+    done
+
+    install -d -m 700 /run/enra
+    if [[ ! -f /run/enra/ip_forward.previous ]]; then
         sysctl -n net.ipv4.ip_forward > /run/enra/ip_forward.previous
         chmod 600 /run/enra/ip_forward.previous
     fi
