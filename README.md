@@ -16,7 +16,7 @@
 ```
 
 **espress0's Network Routing Architecture**  
-`Version 0.10.2` | Linux network infrastructure
+`Version 0.10.3` | Linux network infrastructure
 
 ENRA turns a compatible Linux computer into a configurable network router with either a Wi-Fi access point or wired-only Ethernet networks. Wired-only mode does not require a wireless adapter. ENRA discovers network adapters, guides you through setup, configures the required services and recovers when a network interface or cable is temporarily disconnected.
 
@@ -52,7 +52,7 @@ When the installer is piped into a non-interactive shell, it installs ENRA witho
 ## Requirements
 
 - A systemd-based Linux distribution using APT, DNF, Pacman or Zypper.
-- A Wi-Fi adapter and Linux driver that expose access-point mode through nl80211 when using Wi-Fi access.
+- A Wi-Fi adapter and Linux driver capable of access-point mode when using Wi-Fi access. ENRA checks nl80211 capabilities and recognizes the upstream 8821au DKMS driver as provisional; hostapd must still successfully start the access point.
 - For wired-only mode, at least two Ethernet interfaces: one upstream connection and one dedicated LAN interface. Additional LAN interfaces create additional isolated segments.
 - An internet connection during installation.
 - Root privileges to install packages and configure networking.
