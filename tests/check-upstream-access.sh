@@ -148,6 +148,11 @@ pass "Invalid ports and protocol arguments are rejected"
 run_rebind || fail "Access rules were not rebound when a segment interface was renamed"
 pass "Access rules follow the configured segment when its interface is renamed"
 
+printf '%s\n' 'UPSTREAM_ACCESS_RULES+=( "192.168.150.1|oldens|172.16.0.5|tcp|2222" )' >> "$ENRA_CONFIG_FILE"
+run_access remove 192.168.150.1 oldens 172.16.0.5 tcp 2222 ||
+    fail "Could not remove a stale rule for a former segment"
+pass "Stale rules can be removed after a segment subnet or interface changes"
+
 run_access remove 192.168.150.1 ens34 10.44.0.116 udp 1883 ||
     fail "Could not remove a UDP access rule"
 access_list="$(run_access list)"
