@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-readonly ENRA_VERSION="0.10.3"
+readonly ENRA_VERSION="0.10.4"
 readonly CONFIG_DIR="${ENRA_CONFIG_DIR:-/etc/enra}"
 readonly CONFIG_FILE="${ENRA_CONFIG_FILE:-$CONFIG_DIR/enra.conf}"
 readonly HOSTAPD_FILE="${ENRA_HOSTAPD_FILE:-$CONFIG_DIR/hostapd.conf}"
@@ -777,15 +777,16 @@ choose_network_mode() {
 }
 
 choose_interface() {
-    local prompt="$1" protect_default="$2" exclude_uplink="${3:-no}" require_wired="${4:-no}" iface path kind link ipv4 route selected
+    local prompt="$1" protect_default="$2" exclude_uplink="${3:-no}" require_wired="${4:-no}" exclude_segments="${5:-no}"
+    local iface path kind link ipv4 route selected class_net="${ENRA_SYS_CLASS_NET:-/sys/class/net}" segment_iface
     local default_index=1 default_route_index=0 connected_index=0 selection selection_number i found=no
     local -a choices=()
 
     printf '\n%s\n' "$prompt" >&2
-    printf 'Select an adapter number. The current internet adapter is marked and protected when appropriate.\n' >&2
+    printf 'Select an adapter number. Adapters already assigned to ENRA are marked as in use.\n' >&2
     printf '  %-3s %-16s %-14s %-18s %-18s %s\n' "#" "Adapter" "Type" "Link" "IPv4 address" "Role" >&2
 
-    for path in /sys/class/net/*; do
+    for path in "$class_net"/*; do
         [[ -d "$path" ]] || continue
         iface="${path##*/}"
         [[ "$iface" != "lo" && "$iface" != "$WIFI_IF" && "$iface" != "$BRIDGE_IF" ]] || continue
@@ -798,6 +799,18 @@ choose_interface() {
         fi
         link="$(interface_link_label "$iface")"
         ipv4="$(interface_ipv4_label "$iface")"
+        if [[ "$exclude_uplink" == "yes" && "$iface" == "$UPLINK_IF" ]]; then
+            printf '  %-3s %-16s %-14s %-18s %-18s %s\n' "-" "$iface" "$kind" "$link" "$ipv4" "In use; not selectable" >&2
+            continue
+        fi
+        if [[ "$exclude_segments" == "yes" ]]; then
+            for segment_iface in "${SEGMENT_IFACES[@]}"; do
+                if [[ "$iface" == "$segment_iface" ]]; then
+                    printf '  %-3s %-16s %-14s %-18s %-18s %s\n' "-" "$iface" "$kind" "$link" "$ipv4" "In use; not selectable" >&2
+                    continue 2
+                fi
+            done
+        fi
         route=" "
         if is_default_route_interface "$iface"; then
             route="Internet"
@@ -1027,7 +1040,7 @@ configure_wired_interfaces() {
     (( segment_count >= 1 && segment_count <= 32 )) || die "ENRA supports between 1 and 32 wired LAN segments."
     for ((i = 1; i <= segment_count; i++)); do
         printf '\nWired LAN segment %s of %s\n' "$i" "$segment_count" >&2
-        selected="$(choose_interface "Select a dedicated Ethernet adapter for this LAN segment." yes yes yes)"
+        selected="$(choose_interface "Select a dedicated Ethernet adapter for this LAN segment." yes yes yes yes)"
         [[ "$selected" != "$UPLINK_IF" ]] || die "$selected is already assigned as the upstream interface."
         validate_routed_port "$selected"
         gateway="10.$((41 + i)).0.1"; prefix="24"
@@ -1137,7 +1150,7 @@ configure_interfaces() {
 
     for ((i = 1; i <= segment_count; i++)); do
         printf '\nAdditional wired network %s of %s\n' "$i" "$segment_count" >&2
-        selected="$(choose_interface "Select a dedicated wired adapter for this separate network." yes)"
+        selected="$(choose_interface "Select a dedicated wired adapter for this separate network." yes yes yes yes)"
         [[ "$selected" != "$UPLINK_IF" && "$selected" != "$WIFI_IF" ]] ||
             die "$selected is already assigned to another ENRA role."
         for existing in "${SEGMENT_IFACES[@]}"; do
