@@ -207,7 +207,7 @@ The full wizard is intended for first-time setup or a complete network redesign.
 | `sudo enra setup firewall isolate` | Remove all pair rules and isolate all routed segments. |
 | `sudo enra setup access list` | List upstream-to-device firewall exceptions. |
 | `sudo enra setup access allow 192.168.150.1 ens34 10.44.0.116 tcp 22` | Allow one upstream IPv4 address to reach one device on one segment and TCP port. |
-| `sudo enra setup access allow 192.168.150.1 ens34 10.44.0.116 udp 1883` | Allow one upstream IPv4 address to reach one device using UDP port 1883. |
+| `sudo enra setup access allow 192.168.150.1 ens34 10.44.0.116 tcp 1883` | Allow one upstream IPv4 address to reach one device using TCP port 1883. |
 | `sudo enra setup access allow 192.168.150.1 ens34 10.44.0.116 icmp` | Allow ICMP echo requests from one upstream address to one device. |
 | `sudo enra setup access remove 192.168.150.1 ens34 10.44.0.116 tcp 22` | Remove the matching upstream-to-device access exception. |
 | `sudo enra setup wifi` | Reconfigure Wi-Fi radio, security, SSID and password without changing segment subnets. |
