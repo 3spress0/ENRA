@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-readonly ENRA_VERSION="0.10.6"
+readonly ENRA_VERSION="0.10.7"
 readonly CONFIG_DIR="${ENRA_CONFIG_DIR:-/etc/enra}"
 readonly CONFIG_FILE="${ENRA_CONFIG_FILE:-$CONFIG_DIR/enra.conf}"
 readonly HOSTAPD_FILE="${ENRA_HOSTAPD_FILE:-$CONFIG_DIR/hostapd.conf}"
@@ -2469,12 +2469,115 @@ driver_load() {
     die "Wireless interface $WIFI_IF did not appear."
 }
 
+arp_scan_interface() {
+    local iface="$1" network="$2" source_ip="$3" dhcp_start="$4" dhcp_end="$5" target="$6"
+    python3 - "$iface" "$network" "$source_ip" "$dhcp_start" "$dhcp_end" "$target" <<'PY'
+import ipaddress
+import select
+import socket
+import struct
+import sys
+import time
+
+iface, network_text, source_text, dhcp_start_text, dhcp_end_text, target_text = sys.argv[1:]
+try:
+    network = ipaddress.IPv4Network(network_text, strict=False)
+    source = ipaddress.IPv4Address(source_text)
+    source_mac = bytes.fromhex(open(f"/sys/class/net/{iface}/address", encoding="ascii").read().strip().replace(":", ""))
+    if len(source_mac) != 6:
+        raise ValueError(f"Invalid MAC address on {iface}")
+    if target_text:
+        targets = [ipaddress.IPv4Address(target_text)]
+    elif network.num_addresses <= 4096:
+        targets = list(network.hosts())
+    else:
+        first = ipaddress.IPv4Address(dhcp_start_text)
+        last = ipaddress.IPv4Address(dhcp_end_text)
+        if first not in network or last not in network or first > last:
+            raise ValueError(f"{network} is too large to scan safely and its DHCP range is invalid")
+        print(f"Subnet {network} is large; scanning its configured DHCP pool only.", file=sys.stderr)
+        targets = [ipaddress.IPv4Address(value) for value in range(int(first), int(last) + 1)]
+except (OSError, ValueError) as error:
+    print(f"ARP scan on {iface}: {error}", file=sys.stderr)
+    raise SystemExit(1)
+
+targets = [address for address in targets if address != source]
+if not targets:
+    raise SystemExit(0)
+
+ethernet_broadcast = b"\xff" * 6
+zero_mac = b"\x00" * 6
+ethertype_arp = b"\x08\x06"
+arp_socket = None
+try:
+    arp_socket = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0806))
+    arp_socket.bind((iface, 0))
+    for address in targets:
+        arp_payload = struct.pack(
+            "!HHBBH6s4s6s4s",
+            1, 0x0800, 6, 4, 1, source_mac, source.packed, zero_mac, address.packed
+        )
+        arp_socket.send(ethernet_broadcast + source_mac + ethertype_arp + arp_payload)
+
+    found = {}
+    deadline = time.monotonic() + 1.5
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        readable, _, _ = select.select([arp_socket], [], [], remaining)
+        if not readable:
+            break
+        packet = arp_socket.recv(2048)
+        if len(packet) < 42 or packet[12:14] != ethertype_arp:
+            continue
+        try:
+            hardware, protocol, hardware_len, protocol_len, operation, sender_mac, sender_ip, target_mac, target_ip = struct.unpack(
+                "!HHBBH6s4s6s4s", packet[14:42]
+            )
+        except struct.error:
+            continue
+        if hardware != 1 or protocol != 0x0800 or hardware_len != 6 or protocol_len != 4 or operation != 2:
+            continue
+        if target_mac != source_mac or target_ip != source.packed:
+            continue
+        address = ipaddress.IPv4Address(sender_ip)
+        if target_text and str(address) != target_text:
+            continue
+        if not target_text and address not in network:
+            continue
+        mac = ":".join(f"{part:02x}" for part in sender_mac)
+        found[str(address)] = mac
+
+    for address, mac in sorted(found.items(), key=lambda item: ipaddress.IPv4Address(item[0])):
+        print(address, mac, "REACHABLE")
+except OSError as error:
+    print(f"ARP scan on {iface} failed: {error}", file=sys.stderr)
+    raise SystemExit(1)
+finally:
+    if arp_socket is not None:
+        arp_socket.close()
+PY
+}
+
 devices() {
     [[ -f "$CONFIG_FILE" ]] || die "ENRA is not configured. Run: sudo enra setup"
     load_config
     [[ "$NETWORK_MODE" == "routed" ]] || die "Device inventory is currently available in Routed mode."
-    local now iface ip_addr mac state expiry lease_mac lease_ip lease_host
+    local scan_mode=no scan_target="" now iface ip_addr mac state expiry lease_mac lease_ip lease_host i
     local -A device_macs=() device_hosts=() device_states=() device_ifaces=()
+    if [[ "${1:-}" == "scan" ]]; then
+        scan_mode=yes
+        scan_target="${2:-}"
+        [[ "$#" -le 2 ]] || die "Usage: sudo enra devices scan [IPv4-address]"
+        if [[ -n "$scan_target" ]]; then
+            python3 -c 'import ipaddress,sys; ipaddress.IPv4Address(sys.argv[1])' "$scan_target" >/dev/null 2>&1 ||
+                die "Invalid IPv4 scan target: $scan_target"
+        fi
+        require_root devices-scan
+    elif [[ "$#" -gt 0 ]]; then
+        die "Usage: sudo enra devices [scan [IPv4-address]]"
+    fi
     now="$(date +%s)"
     if [[ -r "$DNSMASQ_LEASE_FILE" ]]; then
         while read -r expiry lease_mac lease_ip lease_host _; do
@@ -2486,20 +2589,35 @@ devices() {
             device_ifaces["$lease_ip"]="${device_ifaces[$lease_ip]:-unknown}"
         done < "$DNSMASQ_LEASE_FILE"
     fi
-    for iface in "${SEGMENT_IFACES[@]}"; do
+    for ((i = 0; i < ${#SEGMENT_IFACES[@]}; i++)); do
+        iface="${SEGMENT_IFACES[$i]}"
         while read -r ip_addr mac state; do
             [[ -n "${ip_addr:-}" && "${mac:-}" == *:* ]] || continue
             device_macs["$ip_addr"]="$mac"
             device_states["$ip_addr"]="${state:-UNKNOWN}"
             device_ifaces["$ip_addr"]="$iface"
         done < <(ip neigh show dev "$iface" 2>/dev/null | awk '{mac=""; for (i=1;i<=NF;i++) if ($i=="lladdr") mac=$(i+1); if (mac!="") print $1,mac,$NF}' || true)
+
+        if [[ "$scan_mode" == "yes" ]]; then
+            log "ARP scan on $iface (${SEGMENT_NETWORKS[$i]})."
+            while read -r ip_addr mac state; do
+                [[ -n "${ip_addr:-}" && "$mac" == *:* ]] || continue
+                device_macs["$ip_addr"]="$mac"
+                device_states["$ip_addr"]="${state:-REACHABLE}"
+                device_ifaces["$ip_addr"]="$iface"
+            done < <(arp_scan_interface "$iface" "${SEGMENT_NETWORKS[$i]}" "${SEGMENT_GATEWAYS[$i]}" "${SEGMENT_DHCP_STARTS[$i]}" "${SEGMENT_DHCP_ENDS[$i]}" "$scan_target" || true)
+        fi
     done
     printf '%-16s %-18s %-22s %-14s %-16s\n' "IP ADDRESS" "MAC ADDRESS" "HOSTNAME" "SEGMENT" "NEIGHBOUR STATE"
     printf '%-16s %-18s %-22s %-14s %-16s\n' "----------------" "------------------" "----------------------" "--------------" "----------------"
     local -a addresses=()
     for ip_addr in "${!device_macs[@]}"; do addresses+=("$ip_addr"); done
     if (( ${#addresses[@]} == 0 )); then
-        log "No DHCP leases or neighbour entries found yet."
+        if [[ "$scan_mode" == "yes" ]]; then
+            log "No devices replied to ARP on the configured ENRA segments."
+        else
+            log "No DHCP leases or neighbour entries found yet. Run 'sudo enra devices scan' to actively discover connected devices."
+        fi
         return 0
     fi
     while IFS= read -r ip_addr; do
@@ -2509,7 +2627,12 @@ devices() {
             "${device_ifaces[$ip_addr]:-unknown}" "${device_states[$ip_addr]:-LEASED}"
     done < <(printf '%s\n' "${addresses[@]}" | sort -V)
     printf '\n'
-    log "Lease data is not proof that a device is currently online. Neighbour state is shown when available."
+    if [[ "$scan_mode" == "yes" ]]; then
+        log "ARP scan complete. A reply confirms the device is present on the reported segment."
+    else
+        log "Lease data is not proof that a device is currently online. Neighbour state is shown when available."
+        log "Run 'sudo enra devices scan [IPv4-address]' to actively discover devices, including devices using an old static address."
+    fi
 }
 
 
@@ -3495,6 +3618,7 @@ Usage:
   sudo enra setup dns [IPv4]              Change the DNS resolver for routed clients
   sudo enra setup dhcp <list|reserve|remove> Manage static DHCP reservations
   sudo enra devices                       Show connected and recently leased devices
+  sudo enra devices scan [IPv4-address]   Actively scan ENRA LANs using ARP
   sudo enra doctor                        Run configuration and service diagnostics
   sudo enra help                          Show this help
   sudo enra status      Show configuration and service health
@@ -3545,7 +3669,7 @@ ACTION="${1:-help}"
 case "$ACTION" in
     setup) setup "${@:2}" ;;
     status) status ;;
-    devices) devices ;;
+    devices) devices "${@:2}" ;;
     doctor) validate ;;
     dhcp) setup_dhcp "${@:2}" ;;
 
