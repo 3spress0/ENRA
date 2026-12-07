@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-readonly ENRA_VERSION="0.10.8"
+readonly ENRA_VERSION="0.10.9"
 readonly CONFIG_DIR="${ENRA_CONFIG_DIR:-/etc/enra}"
 readonly CONFIG_FILE="${ENRA_CONFIG_FILE:-$CONFIG_DIR/enra.conf}"
 readonly HOSTAPD_FILE="${ENRA_HOSTAPD_FILE:-$CONFIG_DIR/hostapd.conf}"
@@ -80,6 +80,12 @@ load_config() {
         true|yes|1|on) ALLOW_INTER_SEGMENT_TRAFFIC=true ;;
         false|no|0|off) ALLOW_INTER_SEGMENT_TRAFFIC=false ;;
         *) die "ALLOW_INTER_SEGMENT_TRAFFIC must be true or false." ;;
+    esac
+    ALLOW_UPSTREAM_SEGMENT_TRAFFIC="${ALLOW_UPSTREAM_SEGMENT_TRAFFIC:-false}"
+    case "${ALLOW_UPSTREAM_SEGMENT_TRAFFIC,,}" in
+        true|yes|1|on) ALLOW_UPSTREAM_SEGMENT_TRAFFIC=true ;;
+        false|no|0|off) ALLOW_UPSTREAM_SEGMENT_TRAFFIC=false ;;
+        *) die "ALLOW_UPSTREAM_SEGMENT_TRAFFIC must be true or false." ;;
     esac
     if [[ -z "${SEGMENT_ALLOW_PAIRS+x}" ]]; then
         SEGMENT_ALLOW_PAIRS=()
@@ -1314,7 +1320,8 @@ save_main_config() {
             "$DHCP_START" "$DHCP_END" "$DNS_UPSTREAM" "${DRIVER_MODULE:-}"
         printf 'AUTO_UP_INTERFACES=%q\nAUTO_UP_EXCLUDE=%q\nAUTO_ADD_INTERFACES=%q\n' \
             "${AUTO_UP_INTERFACES:-true}" "${AUTO_UP_EXCLUDE:-}" "${AUTO_ADD_INTERFACES:-true}"
-        printf 'ALLOW_INTER_SEGMENT_TRAFFIC=%q\n' "${ALLOW_INTER_SEGMENT_TRAFFIC:-false}"
+        printf 'ALLOW_INTER_SEGMENT_TRAFFIC=%q\nALLOW_UPSTREAM_SEGMENT_TRAFFIC=%q\n' \
+            "${ALLOW_INTER_SEGMENT_TRAFFIC:-false}" "${ALLOW_UPSTREAM_SEGMENT_TRAFFIC:-false}"
         write_config_array SEGMENT_ALLOW_PAIRS "${SEGMENT_ALLOW_PAIRS[@]}"
         write_config_array UPSTREAM_ACCESS_RULES "${UPSTREAM_ACCESS_RULES[@]}"
         write_config_array DHCP_RESERVATIONS "${DHCP_RESERVATIONS[@]}"
@@ -2286,6 +2293,7 @@ network_up() {
     fi
 
     local i j iface segment_if_set="" segment_network_set="" separator=""
+    local upstream_network_set="" upstream_segment_rule=""
     local anti_spoof_rules="" anti_spoof_separator="" inter_segment_rule="" inter_segment_separator=""
     local upstream_access_rules="" access_nft_rule=""
     local pair from_iface to_iface from_index to_index
@@ -2308,6 +2316,30 @@ network_up() {
         anti_spoof_separator=$'\n        '
         separator=", "
     done
+
+    if [[ "$ALLOW_UPSTREAM_SEGMENT_TRAFFIC" == "true" ]]; then
+        upstream_network_set="$(ip -o -4 address show dev "$UPLINK_IF" scope global 2>/dev/null |
+            awk '{print $4}' |
+            python3 -c '
+import ipaddress, sys
+
+networks = set()
+for value in sys.stdin:
+    value = value.strip()
+    if not value:
+        continue
+    try:
+        interface = ipaddress.ip_interface(value)
+    except ValueError:
+        continue
+    if not interface.ip.is_link_local and not interface.ip.is_loopback and not interface.ip.is_multicast and not interface.ip.is_unspecified and 0 < interface.network.prefixlen < 32:
+        networks.add(str(interface.network))
+print(", ".join(sorted(networks)))
+')"
+        [[ -n "$upstream_network_set" ]] ||
+            die "Upstream segment access is enabled, but $UPLINK_IF has no usable directly connected IPv4 subnet."
+        upstream_segment_rule="iifname \"$UPLINK_IF\" oifname { $segment_if_set } ip saddr { $upstream_network_set } meta nfproto ipv4 accept"
+    fi
 
     if [[ "$ALLOW_INTER_SEGMENT_TRAFFIC" == "true" ]]; then
         inter_segment_rule="iifname { $segment_if_set } oifname { $segment_if_set } meta nfproto ipv4 accept"
@@ -2334,8 +2366,9 @@ network_up() {
         done
     fi
 
-    for access_rule in "${UPSTREAM_ACCESS_RULES[@]}"; do
-        IFS='|' read -r access_source access_iface access_destination access_protocol access_port <<< "$access_rule"
+    if [[ "$ALLOW_UPSTREAM_SEGMENT_TRAFFIC" != "true" ]]; then
+        for access_rule in "${UPSTREAM_ACCESS_RULES[@]}"; do
+            IFS='|' read -r access_source access_iface access_destination access_protocol access_port <<< "$access_rule"
         access_index=-1
         for ((j = 0; j < ${#SEGMENT_IFACES[@]}; j++)); do
             [[ "${SEGMENT_IFACES[$j]}" != "$access_iface" ]] || access_index="$j"
@@ -2389,9 +2422,10 @@ PY
         if [[ -n "$upstream_access_rules" ]]; then
             upstream_access_rules+=" "
         fi
-        upstream_access_rules+="$access_nft_rule"
-        access_nft_rule=""
-    done
+            upstream_access_rules+="$access_nft_rule"
+            access_nft_rule=""
+        done
+    fi
 
     install -d -m 700 /run/enra
     if [[ ! -f /run/enra/ip_forward.previous ]]; then
@@ -2414,6 +2448,7 @@ table inet enra {
         $anti_spoof_rules
         iifname { $segment_if_set } oifname "$UPLINK_IF" meta nfproto ipv4 accept
         $inter_segment_rule
+        $upstream_segment_rule
         $upstream_access_rules
         iifname "$UPLINK_IF" oifname { $segment_if_set } meta nfproto ipv4 ct state { established, related } ct direction reply accept
         iifname { $segment_if_set } drop
@@ -3459,6 +3494,10 @@ setup_firewall() {
                 printf 'Allowed bidirectional segment pairs:\n'
                 for pair in "${SEGMENT_ALLOW_PAIRS[@]}"; do printf '  %s\n' "$pair"; done
             fi
+            printf 'Upstream subnet access: %s\n' "$ALLOW_UPSTREAM_SEGMENT_TRAFFIC"
+            if [[ "$ALLOW_UPSTREAM_SEGMENT_TRAFFIC" == "true" ]]; then
+                printf 'Hosts on directly connected upstream IPv4 subnets can initiate connections to every routed segment.\n'
+            fi
             ;;
         allow|deny)
             [[ "$#" -eq 3 ]] || die "Usage: sudo enra setup firewall $action <interface-a> <interface-b>"
@@ -3496,26 +3535,39 @@ setup_firewall() {
             ;;
         allow-all)
             ALLOW_INTER_SEGMENT_TRAFFIC=true
+            ALLOW_UPSTREAM_SEGMENT_TRAFFIC=true
             save_firewall_config
-            success "All routed segments can now communicate with each other."
+            success "All routed segments and hosts on the directly connected upstream IPv4 subnet(s) can communicate."
+            ;;
+        allow-upstream)
+            ALLOW_UPSTREAM_SEGMENT_TRAFFIC=true
+            save_firewall_config
+            success "Hosts on the directly connected upstream IPv4 subnet(s) can initiate connections to every routed segment."
+            ;;
+        isolate-upstream)
+            ALLOW_UPSTREAM_SEGMENT_TRAFFIC=false
+            save_firewall_config
+            success "New upstream-to-segment connections are blocked again."
             ;;
         restrict)
             ALLOW_INTER_SEGMENT_TRAFFIC=false
+            ALLOW_UPSTREAM_SEGMENT_TRAFFIC=false
             save_firewall_config
-            success "Allow-list mode enabled. Only explicitly allowed segment pairs can communicate."
+            success "Restricted mode enabled. Only explicit segment-pair and upstream device rules are allowed."
             ;;
         isolate)
             ALLOW_INTER_SEGMENT_TRAFFIC=false
+            ALLOW_UPSTREAM_SEGMENT_TRAFFIC=false
             SEGMENT_ALLOW_PAIRS=()
             save_firewall_config
-            success "All routed segments are isolated from one another."
+            success "Broad inter-segment and upstream access disabled."
             ;;
         *)
             printf 'Usage:\n'
             printf '  sudo enra setup firewall status\n'
             printf '  sudo enra setup firewall allow <interface-a> <interface-b>\n'
             printf '  sudo enra setup firewall deny <interface-a> <interface-b>\n'
-            printf '  sudo enra setup firewall restrict|allow-all|isolate\n'
+            printf '  sudo enra setup firewall restrict|allow-all|allow-upstream|isolate-upstream|isolate\n'
             return 2
             ;;
     esac
