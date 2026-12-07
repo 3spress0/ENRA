@@ -16,7 +16,7 @@
 ```
 
 **espress0's Network Routing Architecture**  
-`Version 0.10.8` | Linux network infrastructure
+`Version 0.10.9` | Linux network infrastructure
 
 ENRA turns a compatible Linux computer into a configurable network router with either a Wi-Fi access point or wired-only Ethernet networks. Wired-only mode does not require a wireless adapter. ENRA discovers network adapters, guides you through setup, configures the required services and recovers when a network interface or cable is temporarily disconnected.
 
@@ -123,7 +123,7 @@ With Wi-Fi access, ENRA creates a wireless IPv4 subnet and can add up to 32 dedi
 
 In Wi-Fi mode, the wireless segment defaults to `10.42.0.1/24`. In wired-only mode, the first Ethernet segment uses that subnet. DHCP addresses default to `10.42.0.50-10.42.0.200`; additional segments receive separate subnets. Setup checks for conflicts and selects an available network when a suggested default is already in use.
 
-By default, routed segments can access the upstream network but cannot initiate connections to other ENRA segments. The firewall accepts upstream return traffic for connections initiated by a segment, blocks new connections from the upstream side and checks that each segment uses its assigned IPv4 source range. You can allow all segments to communicate or add bidirectional allow rules for selected pairs, without opening access to every other segment.
+By default, routed segments can access the upstream network but are isolated from one another and cannot accept new connections from the upstream side. Run `sudo enra setup firewall allow-all` to allow every routed segment to communicate with every other segment and allow hosts on the directly connected IPv4 subnet(s) of ENRA's upstream interface to initiate connections into every segment. This is intended for trusted lab or home networks: it exposes all routed clients to hosts on those upstream subnets. Use `sudo enra setup firewall restrict` to return to explicit allow-lists. ENRA continues to validate each segment's IPv4 source range and blocks IPv6 forwarding.
 
 IPv6 forwarding through routed ENRA segments is blocked. ENRA does not currently provide IPv6 routing, DHCPv6 or router advertisements.
 
@@ -199,12 +199,14 @@ The full wizard is intended for first-time setup or a complete network redesign.
 | `sudo enra setup ens34` | Shortcut for adding that Ethernet adapter as a routed segment. |
 | `sudo enra setup segment list` | List configured routed segments and their gateways/subnets. |
 | `sudo enra setup segment remove ens34` | Remove one routed segment and its related pair firewall rules. |
-| `sudo enra setup firewall status` | Show the current inter-segment policy. |
+| `sudo enra setup firewall status` | Show inter-segment and upstream-subnet access policy. |
 | `sudo enra setup firewall allow ens38 ens34` | Allow bidirectional communication between only those two segments. |
 | `sudo enra setup firewall deny ens38 ens34` | Remove that pair allow rule. |
-| `sudo enra setup firewall restrict` | Use the explicit pair allow-list; all unlisted pairs stay isolated. |
-| `sudo enra setup firewall allow-all` | Allow communication between every routed segment. |
-| `sudo enra setup firewall isolate` | Remove all pair rules and isolate all routed segments. |
+| `sudo enra setup firewall restrict` | Disable broad segment and upstream access; use explicit pair and device allow-rules. |
+| `sudo enra setup firewall allow-all` | Allow every routed segment and hosts on directly connected upstream IPv4 subnet(s) to communicate. |
+| `sudo enra setup firewall allow-upstream` | Allow hosts on directly connected upstream IPv4 subnet(s) to initiate connections to all routed segments. |
+| `sudo enra setup firewall isolate-upstream` | Block new upstream-to-segment connections again. |
+| `sudo enra setup firewall isolate` | Disable broad segment/upstream access and remove pair allow-rules. |
 | `sudo enra setup access list` | List upstream-to-device firewall exceptions. |
 | `sudo enra setup access allow 192.168.150.1 ens34 10.44.0.116 tcp 22` | Allow one upstream IPv4 address to reach one device on one segment and TCP port. |
 | `sudo enra setup access allow 192.168.150.1 ens34 10.44.0.116 tcp 1883` | Allow one upstream IPv4 address to reach one device using TCP port 1883. |
@@ -223,17 +225,9 @@ The full wizard is intended for first-time setup or a complete network redesign.
 
 DHCP reservations are stored in the ENRA configuration and written into dnsmasq. The reserved address must belong to the selected segment subnet and cannot be its gateway. Reservations survive service restarts and ENRA updates. `enra devices` combines unexpired DHCP leases with kernel neighbour entries. A DHCP lease alone does not mean that a device is currently online; the neighbour state is shown separately when available. Run `sudo enra devices scan` to actively discover devices with ARP. Supply an IPv4 address to probe that address on each configured segment, which can locate a device that still has an address from an older network configuration.
 
-Pair firewall rules are bidirectional. For example, `sudo enra setup firewall allow ens38 ens34` allows the Windows host segment and the Raspberry Pi segment to initiate connections to each other, while keeping the Wi-Fi segment and any other routed segments isolated. Use `sudo enra setup firewall status` to inspect the effective configuration.
+Pair firewall rules are bidirectional. For example, `sudo enra setup firewall allow ens38 ens34` allows only those two routed segments to initiate connections to each other. Use `sudo enra setup firewall allow-all` when every ENRA segment and the hosts on ENRA's directly connected upstream subnet(s) should be able to communicate. Upstream access is limited to IPv4 source networks configured directly on the selected uplink; it does not open forwarding from unrelated interfaces or arbitrary routed Internet sources. Use `sudo enra setup firewall isolate-upstream` to keep segment-to-segment communication open while blocking new upstream-to-segment connections.
 
-Upstream device access rules are separate, narrow exceptions to the default upstream-to-segment isolation. Each rule matches one source IPv4 address on the upstream interface, one configured segment, one destination device IPv4 address, and either a TCP/UDP destination port or ICMP echo requests. Replies are allowed by connection tracking; the rule does not expose the rest of the destination segment. For example, allow Windows at `192.168.150.1` to reach the Raspberry Pi at `10.44.0.116` on SSH and MQTT:
-
-```bash
-sudo enra setup access allow 192.168.150.1 ens34 10.44.0.116 tcp 22
-sudo enra setup access allow 192.168.150.1 ens34 10.44.0.116 tcp 1883
-sudo enra setup access list
-```
-
-Rules are saved in `/etc/enra/enra.conf`, applied whenever ENRA rebuilds its nftables firewall, and removed automatically when their segment is removed. The source address must route through ENRA's configured uplink, and the destination must be a usable host address within the selected segment. To reach the device from the upstream host, that host also needs a route for the device address via ENRA.
+When broad upstream access is disabled, device access rules provide narrower exceptions. Each rule matches one source IPv4 address on the upstream interface, one configured segment, one destination device IPv4 address, and either a TCP/UDP destination port or ICMP echo requests. Replies are allowed by connection tracking; the rule does not expose the rest of the destination segment. These exceptions are bypassed while broad upstream access is enabled.
 
 Adding an interface is refused when it has a static global IP address, a default route, a bridge/master assignment, or an ifupdown configuration. DHCP/SLAAC addresses on an explicitly selected dedicated adapter are released when ENRA takes ownership. This prevents ENRA from silently taking over an interface that is already doing something else. `setup hostname` changes the Linux gateway's hostname, not the hostnames of devices connected to ENRA.
 
@@ -266,7 +260,8 @@ Important defaults:
 
 - Automatic hardware link bring-up is enabled with `AUTO_UP_INTERFACES=true`.
 - Automatic routed Ethernet segment integration is enabled with `AUTO_ADD_INTERFACES=true`.
-- Inter-segment communication is disabled with `ALLOW_INTER_SEGMENT_TRAFFIC=false`.
+- Inter-segment communication is disabled by default with `ALLOW_INTER_SEGMENT_TRAFFIC=false`.
+- Broad access from directly connected upstream IPv4 subnet(s) into routed segments is disabled by default with `ALLOW_UPSTREAM_SEGMENT_TRAFFIC=false`.
 - Automatic Wi-Fi discovery selects an adapter only when a single AP-capable interface is unambiguous.
 
 ENRA does not currently implement VLAN management, 802.1X/RADIUS, captive portals, mesh networking, multi-AP roaming, per-client isolation or automatic channel selection. Review the network-mode behavior before connecting untrusted devices. In particular, bridge mode follows the upstream LAN's trust and firewall policy, while routed mode currently provides IPv4-only routing.
