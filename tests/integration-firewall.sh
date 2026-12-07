@@ -55,6 +55,7 @@ ip -n "$wifi" address add 10.42.0.11/24 dev c-wifi
 ip -n "$lan" address add 10.43.0.10/24 dev c-lan
 ip -n "$upstream" address add 192.0.2.2/24 dev u0
 ip -n "$upstream" address add 192.0.2.3/24 dev u0
+ip -n "$upstream" address add 198.51.100.3/32 dev u0
 ip -n "$untrusted" address add 198.51.100.2/24 dev b0
 
 ip -n "$router" -6 address add fd42:42::1/64 dev r-wifi
@@ -73,6 +74,7 @@ ip -n "$wifi" route add default via 10.42.0.1
 ip -n "$lan" route add default via 10.43.0.1
 ip -n "$upstream" route add default via 192.0.2.1
 ip -n "$untrusted" route add default via 198.51.100.1
+ip -n "$router" route add 198.51.100.3/32 dev r-up
 ip -n "$wifi" -6 route add default via fd42:42::1
 ip -n "$upstream" -6 route add default via fd42:43::1
 
@@ -80,9 +82,12 @@ ip netns exec "$router" sysctl -q -w net.ipv4.ip_forward=1
 ip netns exec "$router" sysctl -q -w net.ipv6.conf.all.forwarding=1
 
 apply_firewall() {
-    local inter_segment="$1" inter_rule="" access_rule="${2:-}"
+    local inter_segment="$1" inter_rule="" access_rule="${2:-}" upstream_access="${3:-false}" upstream_rule=""
     if [[ "$inter_segment" == "true" ]]; then
         inter_rule='        iifname { "r-wifi", "r-lan" } oifname { "r-wifi", "r-lan" } meta nfproto ipv4 accept'
+    fi
+    if [[ "$upstream_access" == "true" ]]; then
+        upstream_rule='        iifname "r-up" oifname { "r-wifi", "r-lan" } ip saddr { 192.0.2.0/24 } meta nfproto ipv4 accept'
     fi
 
     ip netns exec "$router" nft flush ruleset
@@ -94,6 +99,7 @@ table inet enra {
         iifname "r-lan" meta nfproto ipv4 ip saddr != 10.43.0.0/24 drop
         iifname { "r-wifi", "r-lan" } oifname "r-up" meta nfproto ipv4 accept
 $inter_rule
+        $upstream_rule
         $access_rule
         iifname "r-up" oifname { "r-wifi", "r-lan" } meta nfproto ipv4 ct state { established, related } ct direction reply accept
         iifname { "r-wifi", "r-lan" } drop
@@ -161,6 +167,13 @@ apply_firewall true
 expect_success "Inter-segment option permits Wi-Fi to Ethernet traffic" ping4 "$wifi" 10.43.0.10
 expect_success "Inter-segment option permits Ethernet to Wi-Fi traffic" ping4 "$lan" 10.42.0.10
 expect_success "Upstream return traffic remains functional" ping4 "$wifi" 192.0.2.2
-expect_blocked "Inter-segment option does not open new upstream-to-segment connections" ping4 "$upstream" 10.42.0.10
+expect_blocked "Inter-segment option alone does not open upstream-to-segment connections" ping4 "$upstream" 10.42.0.10
+
+apply_firewall true "" true
+expect_success "Trusted upstream subnet can initiate connections to the Wi-Fi segment" ping4 "$upstream" 10.42.0.10
+expect_success "Trusted upstream subnet can initiate connections to the Ethernet segment" ping4 "$upstream" 10.43.0.10
+expect_blocked "Upstream source addresses outside the directly connected subnet remain blocked" ping4_source "$upstream" 198.51.100.3 10.42.0.10
+expect_blocked "Untrusted interfaces remain blocked when trusted upstream access is enabled" ping4 "$untrusted" 10.42.0.10
+expect_blocked "IPv6 forwarding remains blocked when trusted upstream access is enabled" ping6 "$upstream" fd42:42::10
 
 printf 'Network-namespace firewall integration tests passed.\n'
