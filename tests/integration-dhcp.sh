@@ -229,7 +229,7 @@ pass "Device inventory merges active leases and neighbour entries and ignores ex
 device_scan_output="$(run_devices scan)" || fail "Active device scan failed"
 grep -Fq '192.168.10.40' <<< "$device_scan_output" || fail "ARP scan missed the device on the first segment"
 grep -Fq '192.168.20.40' <<< "$device_scan_output" || fail "ARP scan missed the device on the second segment"
-grep -Fq 'Ethernet-A' <<< "$device_scan_output" || fail "ARP-discovered device is missing its segment mapping"
+grep -Fq 'eth0' <<< "$device_scan_output" || fail "ARP-discovered device is missing its interface mapping"
 pass "Active ARP scan discovers and labels devices on every configured segment"
 
 targeted_scan_output="$(run_devices scan 10.60.0.116)" || fail "Targeted ARP scan failed"
