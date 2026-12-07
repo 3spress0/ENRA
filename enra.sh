@@ -3611,12 +3611,12 @@ PY
                 die "Source must be a usable unicast IPv4 address."
             fi
             [[ "$iface" =~ ^[[:alnum:]_.:-]{1,15}$ ]] || die "Invalid segment interface: $iface"
-            for ((i = 0; i < ${#SEGMENT_IFACES[@]}; i++)); do
-                if [[ "$iface" == "${SEGMENT_IFACES[$i]}" ]]; then found=yes; segment_index="$i"; fi
-            done
-            [[ "$found" == "yes" ]] || die "$iface is not a configured ENRA segment."
-
-            if ! python3 - "$destination" "${SEGMENT_NETWORKS[$segment_index]}" "${SEGMENT_GATEWAYS[$segment_index]}" <<'PY'
+            if [[ "$action" == "allow" ]]; then
+                for ((i = 0; i < ${#SEGMENT_IFACES[@]}; i++)); do
+                    if [[ "$iface" == "${SEGMENT_IFACES[$i]}" ]]; then found=yes; segment_index="$i"; fi
+                done
+                [[ "$found" == "yes" ]] || die "$iface is not a configured ENRA segment."
+                if ! python3 - "$destination" "${SEGMENT_NETWORKS[$segment_index]}" "${SEGMENT_GATEWAYS[$segment_index]}" <<'PY'
 import ipaddress, sys
 try:
     destination = ipaddress.IPv4Address(sys.argv[1])
@@ -3627,14 +3627,23 @@ try:
 except ValueError:
     raise SystemExit(1)
 PY
-            then
-                die "Destination must be a usable host address inside the selected ENRA segment."
-            fi
-
-            if [[ "$action" == "allow" ]]; then
+                then
+                    die "Destination must be a usable host address inside the selected ENRA segment."
+                fi
                 route_iface="$(ip -4 route get "$source" 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i=="dev") {print $(i+1); exit}}')"
                 [[ "$route_iface" == "$UPLINK_IF" ]] ||
                     die "$source is not reachable through ENRA's upstream interface ($UPLINK_IF)."
+            else
+                if ! python3 - "$destination" <<'PY'
+import ipaddress, sys
+try:
+    ipaddress.IPv4Address(sys.argv[1])
+except ValueError:
+    raise SystemExit(1)
+PY
+                then
+                    die "Invalid destination IPv4 address: $destination"
+                fi
             fi
 
             access_rule="$source|$iface|$destination|$protocol|$port"
