@@ -971,7 +971,7 @@ remove_dynamic_addresses() {
 }
 
 validate_routed_port() {
-    local iface="$1" i expected master assigned_address previous_bridge_port=no
+    local iface="$1" i expected master previous_bridge_port=no
     [[ "$iface" =~ ^[[:alnum:]_.:-]{1,15}$ ]] || die "Unsupported interface name: $iface"
     if [[ -L "/sys/class/net/$iface/master" ]]; then
         master="$(basename "$(readlink -f "/sys/class/net/$iface/master")")"
