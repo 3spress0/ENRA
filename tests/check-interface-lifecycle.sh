@@ -54,6 +54,9 @@ require_rule "Dynamic bridge addresses are rejected instead of persisted as stat
 require_rule "Bridge addresses are saved in the persistent ENRA configuration" 'write_config_array BRIDGE_ADDRESSES'
 require_rule "Bridge startup moves uplink addresses to br-enra" 'move_global_addresses "$UPLINK_IF" "$BRIDGE_IF"'
 require_rule "Bridge shutdown restores addresses to the uplink" 'move_global_addresses "$BRIDGE_IF" "$UPLINK_IF"'
+require_rule "Routed segments allow stale IPv4 link-local addresses but reject other assigned addresses" '[[ "$assigned_address" == 169.254.* ]] && continue'
+require_rule "Routed setup removes stale IPv4 link-local addresses before assigning its gateway" 'remove_ipv4_link_local_address "$iface"'
+require_rule "IPv4 link-local cleanup deletes only 169.254/16 addresses" '[[ "$address" == 169.254.* ]] || continue'
 
 printf 'ENRA interface lifecycle contract checks passed.\n'
 
