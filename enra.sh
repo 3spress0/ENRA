@@ -2511,7 +2511,7 @@ ethertype_arp = b"\x08\x06"
 arp_socket = None
 try:
     arp_socket = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0806))
-    arp_socket.bind((iface, 0))
+    arp_socket.bind((iface, socket.htons(0x0806)))
     for address in targets:
         arp_payload = struct.pack(
             "!HHBBH6s4s6s4s",
