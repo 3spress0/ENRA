@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-ROOT_DIR="$(cd -- "$(dirname -- "\${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
@@ -73,7 +73,7 @@ case "$*" in
         exit 0
         ;;
     "restart enra-network.service")
-        [[ "\${ENRA_TEST_SYSTEMCTL_FAIL:-0}" != "1" ]]
+        [[ "${ENRA_TEST_SYSTEMCTL_FAIL:-0}" != "1" ]]
         ;;
     *)
         exit 0
@@ -100,7 +100,7 @@ run_rebind() {
         source "$ENRA_TEST_ROOT/enra.sh"
         UPSTREAM_ACCESS_RULES=("192.168.150.1|ens34|10.44.0.116|tcp|22")
         rebind_upstream_access_interface ens34 lan0
-        [[ "\${UPSTREAM_ACCESS_RULES[0]}" == "192.168.150.1|lan0|10.44.0.116|tcp|22" ]]
+        [[ "${UPSTREAM_ACCESS_RULES[0]}" == "192.168.150.1|lan0|10.44.0.116|tcp|22" ]]
     '
 }
 
