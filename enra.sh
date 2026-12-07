@@ -790,7 +790,6 @@ choose_interface() {
         [[ -d "$path" ]] || continue
         iface="${path##*/}"
         [[ "$iface" != "lo" && "$iface" != "$WIFI_IF" && "$iface" != "$BRIDGE_IF" ]] || continue
-        [[ "$exclude_uplink" != "yes" || "$iface" != "$UPLINK_IF" ]] || continue
         kind="$(interface_type_label "$iface")"
         if [[ "$protect_default" == "yes" || "$require_wired" == "yes" ]]; then
             [[ "$kind" == "Wired" ]] || continue
