@@ -51,8 +51,10 @@ ip -n "$router" address add 10.43.0.1/24 dev r-lan
 ip -n "$router" address add 192.0.2.1/24 dev r-up
 ip -n "$router" address add 198.51.100.1/24 dev r-bad
 ip -n "$wifi" address add 10.42.0.10/24 dev c-wifi
+ip -n "$wifi" address add 10.42.0.11/24 dev c-wifi
 ip -n "$lan" address add 10.43.0.10/24 dev c-lan
 ip -n "$upstream" address add 192.0.2.2/24 dev u0
+ip -n "$upstream" address add 192.0.2.3/24 dev u0
 ip -n "$untrusted" address add 198.51.100.2/24 dev b0
 
 ip -n "$router" -6 address add fd42:42::1/64 dev r-wifi
@@ -78,7 +80,7 @@ ip netns exec "$router" sysctl -q -w net.ipv4.ip_forward=1
 ip netns exec "$router" sysctl -q -w net.ipv6.conf.all.forwarding=1
 
 apply_firewall() {
-    local inter_segment="$1" inter_rule=""
+    local inter_segment="$1" inter_rule="" access_rule="${2:-}"
     if [[ "$inter_segment" == "true" ]]; then
         inter_rule='        iifname { "r-wifi", "r-lan" } oifname { "r-wifi", "r-lan" } meta nfproto ipv4 accept'
     fi
@@ -92,6 +94,7 @@ table inet enra {
         iifname "r-lan" meta nfproto ipv4 ip saddr != 10.43.0.0/24 drop
         iifname { "r-wifi", "r-lan" } oifname "r-up" meta nfproto ipv4 accept
 $inter_rule
+        $access_rule
         iifname "r-up" oifname { "r-wifi", "r-lan" } meta nfproto ipv4 ct state { established, related } ct direction reply accept
         iifname { "r-wifi", "r-lan" } drop
         oifname { "r-wifi", "r-lan" } drop
@@ -130,11 +133,24 @@ ping6() {
     ip netns exec "$namespace" ping -6 -c 1 -W 1 "$destination"
 }
 
+ping4_source() {
+    local namespace="$1" source="$2" destination="$3"
+    ip netns exec "$namespace" ping -4 -I "$source" -c 1 -W 1 "$destination"
+}
+
 apply_firewall false
 expect_success "Segment clients can reach the upstream network" ping4 "$wifi" 192.0.2.2
 expect_blocked "Wi-Fi and Ethernet segments are isolated by default" ping4 "$wifi" 10.43.0.10
 expect_blocked "Untrusted interfaces cannot initiate connections into ENRA segments" ping4 "$untrusted" 10.42.0.10
-expect_blocked "The upstream cannot initiate new connections into ENRA segments" ping4 "$upstream" 10.42.0.10
+expect_blocked "The upstream cannot initiate new connections into ENRA segments by default" ping4 "$upstream" 10.42.0.10
+
+access_rule='iifname "r-up" oifname "r-wifi" ip saddr 192.0.2.2 ip daddr 10.42.0.10 ip protocol icmp icmp type echo-request ct state { new, established } accept'
+apply_firewall false "$access_rule"
+expect_success "Explicit upstream rule permits only the selected source to ping the selected device" ping4 "$upstream" 10.42.0.10
+expect_blocked "Upstream rule does not expose another device on the same segment" ping4 "$upstream" 10.42.0.11
+expect_blocked "Upstream rule does not permit a different source address" ping4_source "$upstream" 192.0.2.3 10.42.0.10
+expect_blocked "Upstream rule does not expose the device to an untrusted interface" ping4 "$untrusted" 10.42.0.10
+
 expect_blocked "IPv6 forwarding through ENRA segments is blocked" ping6 "$wifi" fd42:43::2
 
 ip -n "$wifi" address add 10.43.0.99/32 dev c-wifi
