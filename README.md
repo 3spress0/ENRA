@@ -16,7 +16,7 @@
 ```
 
 **espress0's Network Routing Architecture**  
-`Version 0.10.6` | Linux network infrastructure
+`Version 0.10.7` | Linux network infrastructure
 
 ENRA turns a compatible Linux computer into a configurable network router with either a Wi-Fi access point or wired-only Ethernet networks. Wired-only mode does not require a wireless adapter. ENRA discovers network adapters, guides you through setup, configures the required services and recovers when a network interface or cable is temporarily disconnected.
 
@@ -208,13 +208,15 @@ The full wizard is intended for first-time setup or a complete network redesign.
 | `sudo enra setup wifi` | Reconfigure Wi-Fi radio, security, SSID and password without changing segment subnets. |
 | `sudo enra setup dns [IPv4]` | Change the upstream DNS resolver for routed clients. |
 | `sudo enra devices` | Show DHCP leases and observed neighbour entries by segment. |
+| `sudo enra devices scan` | Actively discover devices on every configured segment using ARP. |
+| `sudo enra devices scan 10.60.0.116` | Probe one IPv4 address across every configured segment, including devices retaining an old static address. |
 | `sudo enra setup dhcp list` | List static DHCP reservations. |
 | `sudo enra setup dhcp reserve ens38 AA:BB:CC:DD:EE:FF 10.43.0.50 pc` | Reserve an address for a device. |
 | `sudo enra setup dhcp remove AA:BB:CC:DD:EE:FF` | Remove a static DHCP reservation. |
 | `sudo enra doctor` | Run the configuration and service validation checks. |
 | `sudo enra help` | Show available commands and usage. |
 
-DHCP reservations are stored in the ENRA configuration and written into dnsmasq. The reserved address must belong to the selected segment subnet and cannot be its gateway. Reservations survive service restarts and ENRA updates. `enra devices` combines unexpired DHCP leases with kernel neighbour entries. A DHCP lease alone does not mean that a device is currently online; the neighbour state is shown separately when available.
+DHCP reservations are stored in the ENRA configuration and written into dnsmasq. The reserved address must belong to the selected segment subnet and cannot be its gateway. Reservations survive service restarts and ENRA updates. `enra devices` combines unexpired DHCP leases with kernel neighbour entries. A DHCP lease alone does not mean that a device is currently online; the neighbour state is shown separately when available. Run `sudo enra devices scan` to actively discover devices with ARP. Supply an IPv4 address to probe that address on each configured segment, which can locate a device that still has an address from an older network configuration.
 
 Pair firewall rules are bidirectional. For example, `sudo enra setup firewall allow ens38 ens34` allows the Windows host segment and the Raspberry Pi segment to initiate connections to each other, while keeping the Wi-Fi segment and any other routed segments isolated. Use `sudo enra setup firewall status` to inspect the effective configuration.
 
