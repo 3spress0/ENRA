@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-readonly ENRA_VERSION="0.10.5"
+readonly ENRA_VERSION="0.10.6"
 readonly CONFIG_DIR="${ENRA_CONFIG_DIR:-/etc/enra}"
 readonly CONFIG_FILE="${ENRA_CONFIG_FILE:-$CONFIG_DIR/enra.conf}"
 readonly HOSTAPD_FILE="${ENRA_HOSTAPD_FILE:-$CONFIG_DIR/hostapd.conf}"
@@ -937,6 +937,39 @@ remove_ipv4_link_local_address() {
     done < <(ip -4 -o address show dev "$iface" scope global 2>/dev/null | awk '{print $4}')
 }
 
+validate_routed_port_addresses() {
+    local iface="$1" address_line assigned_address
+    while IFS= read -r address_line; do
+        assigned_address="$(awk '{for (i = 1; i <= NF; i++) if ($i == "inet" || $i == "inet6") {print $(i + 1); exit}}' <<< "$address_line")"
+        [[ -n "$assigned_address" ]] || continue
+        [[ "$assigned_address" == 169.254.* ]] && continue
+        if grep -Eq '(^|[[:space:]])dynamic([[:space:]]|$)' <<< "$address_line"; then
+            continue
+        fi
+        die "$iface already has a static global IP address ($assigned_address). Remove it or choose a dedicated, unconfigured LAN interface."
+    done < <(ip -o address show dev "$iface" scope global 2>/dev/null)
+}
+
+remove_dynamic_addresses() {
+    local iface="$1" family address
+    for family in -4 -6; do
+        while IFS= read -r address; do
+            [[ -n "$address" ]] || continue
+            ip "$family" address del "$address" dev "$iface" ||
+                return 1
+            log "Released dynamic address $address from $iface before assigning its ENRA subnet."
+        done < <(ip "$family" -o address show dev "$iface" scope global 2>/dev/null |
+            awk '$0 ~ /(^|[[:space:]])dynamic([[:space:]]|$)/ {
+                for (i = 1; i <= NF; i++) {
+                    if ($i == "inet" || $i == "inet6") {
+                        print $(i + 1)
+                        break
+                    }
+                }
+            }')
+    done
+}
+
 validate_routed_port() {
     local iface="$1" i expected master assigned_address previous_bridge_port=no
     [[ "$iface" =~ ^[[:alnum:]_.:-]{1,15}$ ]] || die "Unsupported interface name: $iface"
@@ -976,10 +1009,7 @@ validate_routed_port() {
         fi
     done
 
-    while IFS= read -r assigned_address; do
-        [[ "$assigned_address" == 169.254.* ]] && continue
-        die "$iface already has a non-link-local IP address ($assigned_address). Use a dedicated, unconfigured LAN interface."
-    done < <(ip -o address show dev "$iface" scope global 2>/dev/null | awk '{print $4}')
+    validate_routed_port_addresses "$iface"
     if grep -RqsE "^[[:space:]]*(auto|allow-hotplug|iface)[[:space:]]+$iface([[:space:]]|$)" \
         /etc/network/interfaces /etc/network/interfaces.d 2>/dev/null; then
         die "$iface is configured by ifupdown. Remove that stanza before assigning it to an ENRA segment."
@@ -2259,6 +2289,8 @@ network_up() {
             continue
         fi
         ip link set dev "$iface" up
+        remove_dynamic_addresses "$iface" ||
+            die "Could not release dynamic addresses from $iface before assigning its ENRA subnet."
         remove_ipv4_link_local_address "$iface" ||
             die "Could not remove stale IPv4 link-local address from $iface."
         ip address replace "${SEGMENT_GATEWAYS[$i]}/${SEGMENT_PREFIXES[$i]}" dev "$iface"
