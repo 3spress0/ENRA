@@ -2384,7 +2384,7 @@ PY
                 ;;
         esac
         if [[ -n "$upstream_access_rules" ]]; then
-            upstream_access_rules+=
+            upstream_access_rules+=" "
         fi
         upstream_access_rules+="$access_nft_rule"
         access_nft_rule=""
