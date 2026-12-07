@@ -16,7 +16,7 @@
 ```
 
 **espress0's Network Routing Architecture**  
-`Version 0.10.3` | Linux network infrastructure
+`Version 0.10.4` | Linux network infrastructure
 
 ENRA turns a compatible Linux computer into a configurable network router with either a Wi-Fi access point or wired-only Ethernet networks. Wired-only mode does not require a wireless adapter. ENRA discovers network adapters, guides you through setup, configures the required services and recovers when a network interface or cable is temporarily disconnected.
 
