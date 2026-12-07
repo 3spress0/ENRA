@@ -16,7 +16,7 @@
 ```
 
 **espress0's Network Routing Architecture**  
-`Version 0.10.7` | Linux network infrastructure
+`Version 0.10.8` | Linux network infrastructure
 
 ENRA turns a compatible Linux computer into a configurable network router with either a Wi-Fi access point or wired-only Ethernet networks. Wired-only mode does not require a wireless adapter. ENRA discovers network adapters, guides you through setup, configures the required services and recovers when a network interface or cable is temporarily disconnected.
 
@@ -205,6 +205,11 @@ The full wizard is intended for first-time setup or a complete network redesign.
 | `sudo enra setup firewall restrict` | Use the explicit pair allow-list; all unlisted pairs stay isolated. |
 | `sudo enra setup firewall allow-all` | Allow communication between every routed segment. |
 | `sudo enra setup firewall isolate` | Remove all pair rules and isolate all routed segments. |
+| `sudo enra setup access list` | List upstream-to-device firewall exceptions. |
+| `sudo enra setup access allow 192.168.150.1 ens34 10.44.0.116 tcp 22` | Allow one upstream IPv4 address to reach one device on one segment and TCP port. |
+| `sudo enra setup access allow 192.168.150.1 ens34 10.44.0.116 udp 1883` | Allow one upstream IPv4 address to reach one device using UDP port 1883. |
+| `sudo enra setup access allow 192.168.150.1 ens34 10.44.0.116 icmp` | Allow ICMP echo requests from one upstream address to one device. |
+| `sudo enra setup access remove 192.168.150.1 ens34 10.44.0.116 tcp 22` | Remove the matching upstream-to-device access exception. |
 | `sudo enra setup wifi` | Reconfigure Wi-Fi radio, security, SSID and password without changing segment subnets. |
 | `sudo enra setup dns [IPv4]` | Change the upstream DNS resolver for routed clients. |
 | `sudo enra devices` | Show DHCP leases and observed neighbour entries by segment. |
@@ -219,6 +224,16 @@ The full wizard is intended for first-time setup or a complete network redesign.
 DHCP reservations are stored in the ENRA configuration and written into dnsmasq. The reserved address must belong to the selected segment subnet and cannot be its gateway. Reservations survive service restarts and ENRA updates. `enra devices` combines unexpired DHCP leases with kernel neighbour entries. A DHCP lease alone does not mean that a device is currently online; the neighbour state is shown separately when available. Run `sudo enra devices scan` to actively discover devices with ARP. Supply an IPv4 address to probe that address on each configured segment, which can locate a device that still has an address from an older network configuration.
 
 Pair firewall rules are bidirectional. For example, `sudo enra setup firewall allow ens38 ens34` allows the Windows host segment and the Raspberry Pi segment to initiate connections to each other, while keeping the Wi-Fi segment and any other routed segments isolated. Use `sudo enra setup firewall status` to inspect the effective configuration.
+
+Upstream device access rules are separate, narrow exceptions to the default upstream-to-segment isolation. Each rule matches one source IPv4 address on the upstream interface, one configured segment, one destination device IPv4 address, and either a TCP/UDP destination port or ICMP echo requests. Replies are allowed by connection tracking; the rule does not expose the rest of the destination segment. For example, allow Windows at `192.168.150.1` to reach the Raspberry Pi at `10.44.0.116` on SSH and MQTT:
+
+```bash
+sudo enra setup access allow 192.168.150.1 ens34 10.44.0.116 tcp 22
+sudo enra setup access allow 192.168.150.1 ens34 10.44.0.116 tcp 1883
+sudo enra setup access list
+```
+
+Rules are saved in `/etc/enra/enra.conf`, applied whenever ENRA rebuilds its nftables firewall, and removed automatically when their segment is removed. The source address must route through ENRA's configured uplink, and the destination must be a usable host address within the selected segment. To reach the device from the upstream host, that host also needs a route for the device address via ENRA.
 
 Adding an interface is refused when it has a static global IP address, a default route, a bridge/master assignment, or an ifupdown configuration. DHCP/SLAAC addresses on an explicitly selected dedicated adapter are released when ENRA takes ownership. This prevents ENRA from silently taking over an interface that is already doing something else. `setup hostname` changes the Linux gateway's hostname, not the hostnames of devices connected to ENRA.
 
