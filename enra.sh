@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-readonly ENRA_VERSION="0.10.4"
+readonly ENRA_VERSION="0.10.5"
 readonly CONFIG_DIR="${ENRA_CONFIG_DIR:-/etc/enra}"
 readonly CONFIG_FILE="${ENRA_CONFIG_FILE:-$CONFIG_DIR/enra.conf}"
 readonly HOSTAPD_FILE="${ENRA_HOSTAPD_FILE:-$CONFIG_DIR/hostapd.conf}"
@@ -927,8 +927,18 @@ validate_bridge_port() {
 
 
 
+remove_ipv4_link_local_address() {
+    local iface="$1" address
+    while IFS= read -r address; do
+        [[ "$address" == 169.254.* ]] || continue
+        ip -4 address del "$address" dev "$iface" ||
+            return 1
+        log "Removed stale IPv4 link-local address $address from $iface before assigning its ENRA subnet."
+    done < <(ip -4 -o address show dev "$iface" scope global 2>/dev/null | awk '{print $4}')
+}
+
 validate_routed_port() {
-    local iface="$1" i expected master previous_bridge_port=no
+    local iface="$1" i expected master assigned_address previous_bridge_port=no
     [[ "$iface" =~ ^[[:alnum:]_.:-]{1,15}$ ]] || die "Unsupported interface name: $iface"
     if [[ -L "/sys/class/net/$iface/master" ]]; then
         master="$(basename "$(readlink -f "/sys/class/net/$iface/master")")"
@@ -966,9 +976,10 @@ validate_routed_port() {
         fi
     done
 
-    if ip -o address show dev "$iface" scope global | grep -q .; then
-        die "$iface already has a global IP address. Use a dedicated, unconfigured LAN interface."
-    fi
+    while IFS= read -r assigned_address; do
+        [[ "$assigned_address" == 169.254.* ]] && continue
+        die "$iface already has a non-link-local IP address ($assigned_address). Use a dedicated, unconfigured LAN interface."
+    done < <(ip -o address show dev "$iface" scope global 2>/dev/null | awk '{print $4}')
     if grep -RqsE "^[[:space:]]*(auto|allow-hotplug|iface)[[:space:]]+$iface([[:space:]]|$)" \
         /etc/network/interfaces /etc/network/interfaces.d 2>/dev/null; then
         die "$iface is configured by ifupdown. Remove that stanza before assigning it to an ENRA segment."
@@ -2248,6 +2259,8 @@ network_up() {
             continue
         fi
         ip link set dev "$iface" up
+        remove_ipv4_link_local_address "$iface" ||
+            die "Could not remove stale IPv4 link-local address from $iface."
         ip address replace "${SEGMENT_GATEWAYS[$i]}/${SEGMENT_PREFIXES[$i]}" dev "$iface"
         segment_if_set+="$separator\"$iface\""
         segment_network_set+="$separator${SEGMENT_NETWORKS[$i]}"
