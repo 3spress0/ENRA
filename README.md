@@ -16,7 +16,7 @@
 ```
 
 **espress0's Network Routing Architecture**  
-`Version 0.10.5` | Linux network infrastructure
+`Version 0.10.6` | Linux network infrastructure
 
 ENRA turns a compatible Linux computer into a configurable network router with either a Wi-Fi access point or wired-only Ethernet networks. Wired-only mode does not require a wireless adapter. ENRA discovers network adapters, guides you through setup, configures the required services and recovers when a network interface or cable is temporarily disconnected.
 
@@ -150,7 +150,7 @@ A persistent link monitor reacts to adapter and cable events. Disconnecting an E
 
 In Wi-Fi mode, if the configured wireless adapter is missing, ENRA defers services that require the access point instead of allowing unrelated services to fail. In wired-only mode, ENRA does not look for a Wi-Fi adapter and continues to manage Ethernet segments. It can recover when configured Ethernet interfaces return.
 
-In routed mode, ENRA can automatically add eligible dedicated Ethernet adapters as isolated segments. This is enabled by default and can be disabled with `AUTO_ADD_INTERFACES=false` in `/etc/enra/enra.conf`. Adapters with an existing global IP address, default route, bridge/master assignment or explicit ifupdown configuration are skipped. Automatic segment integration is disabled in bridge mode because silently bridging an unknown adapter could join unrelated networks.
+In routed mode, ENRA can automatically add eligible dedicated Ethernet adapters as isolated segments. This is enabled by default and can be disabled with `AUTO_ADD_INTERFACES=false` in `/etc/enra/enra.conf`. Adapters with a static global IP address, default route, bridge/master assignment or explicit ifupdown configuration are skipped. When you explicitly select a dedicated adapter, ENRA releases its existing DHCP/SLAAC addresses before assigning the segment gateway. Automatic segment integration is disabled in bridge mode because silently bridging an unknown adapter could join unrelated networks.
 
 ## Driver handling
 
@@ -218,7 +218,7 @@ DHCP reservations are stored in the ENRA configuration and written into dnsmasq.
 
 Pair firewall rules are bidirectional. For example, `sudo enra setup firewall allow ens38 ens34` allows the Windows host segment and the Raspberry Pi segment to initiate connections to each other, while keeping the Wi-Fi segment and any other routed segments isolated. Use `sudo enra setup firewall status` to inspect the effective configuration.
 
-Adding an interface is refused when it already has a global IP address, a default route, a bridge/master assignment, or an ifupdown configuration. This prevents ENRA from silently taking over an interface that is already doing something else. `setup hostname` changes the Linux gateway's hostname, not the hostnames of devices connected to ENRA.
+Adding an interface is refused when it has a static global IP address, a default route, a bridge/master assignment, or an ifupdown configuration. DHCP/SLAAC addresses on an explicitly selected dedicated adapter are released when ENRA takes ownership. This prevents ENRA from silently taking over an interface that is already doing something else. `setup hostname` changes the Linux gateway's hostname, not the hostnames of devices connected to ENRA.
 
 ## Diagnostics
 
