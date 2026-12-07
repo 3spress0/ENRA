@@ -27,6 +27,7 @@ write_dnsmasq_config() { DNSMASQ_WRITTEN=yes; }
 release_interface_to_network_manager() {
     printf '%s\n' "$1" >> "$ENRA_TEST_RELEASED"
 }
+rebind_upstream_access_interface() { :; }
 configure_network_manager() { :; }
 configure_networkd_unmanaged() { :; }
 log() { :; }
