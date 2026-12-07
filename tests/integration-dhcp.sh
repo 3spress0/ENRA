@@ -61,6 +61,35 @@ printf '%s\n' "$*" >> "$ENRA_TEST_SYSTEMCTL_LOG"
 [[ "${ENRA_TEST_SYSTEMCTL_FAIL:-0}" != "1" ]]
 EOF
 
+cat > "$TMP_DIR/bin/python3" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "-" ]]; then
+    shift
+    iface="$1"
+    network="$2"
+    source_ip="$3"
+    dhcp_start="$4"
+    dhcp_end="$5"
+    target="$6"
+    printf '%s|%s|%s\n' "$iface" "$network" "$target" >> "$ENRA_TEST_ARP_SCAN_LOG"
+    case "$iface:$target" in
+        eth0:10.60.0.116)
+            printf '%s\n' "10.60.0.116 aa:bb:cc:dd:ee:60 REACHABLE"
+            ;;
+        eth0:)
+            printf '%s\n' "192.168.10.40 aa:bb:cc:dd:ee:40 REACHABLE"
+            ;;
+        eth1:)
+            printf '%s\n' "192.168.20.40 aa:bb:cc:dd:ee:41 REACHABLE"
+            ;;
+    esac
+    exit 0
+fi
+exec /usr/bin/python3 "$@"
+EOF
+chmod +x "$TMP_DIR/bin/python3"
+export ENRA_TEST_ARP_SCAN_LOG="$TMP_DIR/arp-scan.log"
+
 cat > "$TMP_DIR/bin/ip" <<'EOF'
 #!/usr/bin/env bash
 case "$*" in
@@ -107,7 +136,8 @@ run_dhcp() {
 run_devices() {
     bash -c '
         source "$ENRA_TEST_ROOT/enra.sh"
-        devices
+        require_root() { :; }
+        devices "$@"
     '
 }
 
@@ -194,5 +224,20 @@ if grep -Fq '192.168.10.99' <<< "$device_output" || grep -Fq 'expired-device' <<
     fail "Expired DHCP lease was shown as a current device"
 fi
 pass "Device inventory merges active leases and neighbour entries and ignores expired leases"
+
+
+device_scan_output="$(run_devices scan)" || fail "Active device scan failed"
+grep -Fq '192.168.10.40' <<< "$device_scan_output" || fail "ARP scan missed the device on the first segment"
+grep -Fq '192.168.20.40' <<< "$device_scan_output" || fail "ARP scan missed the device on the second segment"
+grep -Fq 'Ethernet-A' <<< "$device_scan_output" || fail "ARP-discovered device is missing its segment mapping"
+pass "Active ARP scan discovers and labels devices on every configured segment"
+
+targeted_scan_output="$(run_devices scan 10.60.0.116)" || fail "Targeted ARP scan failed"
+grep -Fq '10.60.0.116' <<< "$targeted_scan_output" || fail "Targeted ARP scan missed the Raspberry Pi's previous IP address"
+grep -Fq 'aa:bb:cc:dd:ee:60' <<< "$targeted_scan_output" || fail "Targeted ARP scan missed the Raspberry Pi MAC address"
+grep -Fq 'eth0' <<< "$targeted_scan_output" || fail "Targeted ARP scan did not identify which LAN port has the Pi"
+grep -Fq 'eth0|192.168.10.0/24|10.60.0.116' "$ENRA_TEST_ARP_SCAN_LOG" || fail "Targeted scan was not sent through the first segment"
+grep -Fq 'eth1|192.168.20.0/24|10.60.0.116' "$ENRA_TEST_ARP_SCAN_LOG" || fail "Targeted scan was not sent through the second segment"
+pass "Targeted ARP scan checks the previous Pi address on every LAN port"
 
 printf 'ENRA DHCP integration checks passed.\n'
