@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-readonly ENRA_VERSION="0.10.2"
+readonly ENRA_VERSION="0.10.3"
 readonly CONFIG_DIR="${ENRA_CONFIG_DIR:-/etc/enra}"
 readonly CONFIG_FILE="${ENRA_CONFIG_FILE:-$CONFIG_DIR/enra.conf}"
 readonly HOSTAPD_FILE="${ENRA_HOSTAPD_FILE:-$CONFIG_DIR/hostapd.conf}"
@@ -196,15 +196,46 @@ install_packages() {
 wireless_list() {
     iw dev 2>/dev/null | awk '$1 == "Interface" {print $2}'
 }
+
+interface_uses_rtl8821au() {
+    local iface="$1" class_net="${ENRA_SYS_CLASS_NET:-/sys/class/net}" link resolved name
+    for link in "$class_net/$iface/device/driver/module" "$class_net/$iface/device/driver"; do
+        [[ -L "$link" ]] || continue
+        resolved="$(readlink -f "$link" 2>/dev/null || true)"
+        [[ -n "$resolved" ]] || continue
+        name="${resolved##*/}"
+        case "$name" in
+            8821au|rtl8821au|rtw_8821au) return 0 ;;
+        esac
+    done
+    return 1
+}
+
 supports_ap_mode() {
     local iface="$1" phy
     phy="$(iw dev "$iface" info 2>/dev/null | awk '$1 == "wiphy" {print "phy"$2; exit}')"
     [[ -n "$phy" ]] || return 1
-    iw phy "$phy" info 2>/dev/null |
-        awk '/Supported interface modes:/ {found=1; next}
-             found && /^[[:space:]]+\*/ && $2 == "AP" {has_ap=1}
-             found && !/^[[:space:]]/ {exit (has_ap ? 0 : 1)}
-             END {if (!found || !has_ap) exit 1}'
+
+    if iw phy "$phy" info 2>/dev/null |
+        awk '/Supported interface modes:/ {in_modes=1; next}
+             in_modes && $1 == "*" {
+                 if ($2 == "AP") has_ap=1
+                 next
+             }
+             in_modes && NF > 0 {in_modes=0}
+             END {exit !has_ap}'; then
+        return 0
+    fi
+
+    # The upstream 8821au DKMS driver supports AP/hostapd, but some
+    # driver/kernel combinations do not report AP through iw consistently.
+    # Allow this known driver through to the real hostapd startup check.
+    if interface_uses_rtl8821au "$iface"; then
+        warn "$iface uses the upstream 8821au driver, which supports AP mode but does not expose it through iw here. Deferring the definitive check to hostapd startup."
+        return 0
+    fi
+
+    return 1
 }
 
 check_ap_mode() {
@@ -224,7 +255,7 @@ check_ap_mode() {
         die "$iface is currently connected to another Wi-Fi network. Disconnect it before using it as an ENRA access point."
     fi
 
-    success "$iface advertises AP support and is available for hostapd."
+    success "$iface passed ENRA's AP capability check."
     log "No interface-mode change was attempted. hostapd performs the actual switch to AP mode during startup."
 }
 
