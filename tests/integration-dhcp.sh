@@ -226,6 +226,11 @@ fi
 pass "Device inventory merges active leases and neighbour entries and ignores expired leases"
 
 
+grep -Fq 'socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0806))' "$ENRA_TEST_ROOT/enra.sh" ||
+    fail "ARP discovery socket is not configured for the ARP ethertype"
+grep -Fq 'arp_socket.bind((iface, socket.htons(0x0806)))' "$ENRA_TEST_ROOT/enra.sh" ||
+    fail "ARP discovery socket is not bound to the ARP protocol"
+
 device_scan_output="$(run_devices scan)" || fail "Active device scan failed"
 grep -Fq '192.168.10.40' <<< "$device_scan_output" || fail "ARP scan missed the device on the first segment"
 grep -Fq '192.168.20.40' <<< "$device_scan_output" || fail "ARP scan missed the device on the second segment"
