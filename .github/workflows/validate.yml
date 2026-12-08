@@ -67,7 +67,7 @@ jobs:
         run: sudo bash tests/integration-bridge-addresses.sh
 
       - name: Run bridge-to-routed mode migration integration test
-        run: sudo bash tests/integration-mode-migration.sh tests/integration-dhcp.sh
+        run: sudo bash tests/integration-mode-migration.sh tests/integration-dhcp.sh tests/check-wifi-credentials.sh
 
       - name: Run DHCP reservation and device inventory integration tests
         run: bash tests/integration-dhcp.sh
