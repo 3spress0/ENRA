@@ -3823,6 +3823,129 @@ setup_dhcp() {
 }
 
 
+
+wifi_show_settings() {
+    local security_label
+    case "$SECURITY" in
+        wpa3) security_label="WPA3-Personal" ;;
+        wpa2) security_label="WPA2-Personal" ;;
+        transition) security_label="WPA2/WPA3 transition" ;;
+        *) security_label="${SECURITY:-unknown}" ;;
+    esac
+    printf '\nENRA Wi-Fi access point\n'
+    printf '  SSID:       %s\n' "${SSID:-unknown}"
+    printf '  Adapter:    %s\n' "${WIFI_IF:-unknown}"
+    printf '  Band:       %s GHz\n' "${BAND:-unknown}"
+    printf '  Channel:    %s\n' "${CHANNEL:-unknown}"
+    printf '  Security:   %s\n' "$security_label"
+    printf '  Password:   configured (hidden)\n'
+    if systemctl is-active --quiet enra-ap.service; then
+        printf '  AP service: active\n'
+    else
+        printf '  AP service: inactive\n'
+    fi
+}
+
+wifi_restore_credentials() {
+    local config_backup="$1" hostapd_backup="$2"
+    cp -a -- "$config_backup" "$CONFIG_FILE" || warn "Could not restore the previous ENRA configuration."
+    cp -a -- "$hostapd_backup" "$HOSTAPD_FILE" || warn "Could not restore the previous hostapd configuration."
+    systemctl restart enra-ap.service >/dev/null 2>&1 || warn "The previous access point configuration could not be restarted."
+}
+
+wifi_update_credentials() {
+    local change_ssid="$1" change_password="$2"
+    local new_ssid="" ssid_bytes="" new_passphrase="" confirmation=""
+    local config_backup hostapd_backup
+
+    if [[ "$change_ssid" == "yes" ]]; then
+        read -r -p "New Wi-Fi network name [$SSID]: " new_ssid
+        new_ssid="${new_ssid:-$SSID}"
+        ssid_bytes="$(LC_ALL=C printf '%s' "$new_ssid" | wc -c)"
+        [[ "$ssid_bytes" -ge 1 && "$ssid_bytes" -le 32 ]] || die "Wi-Fi name must contain 1-32 bytes."
+        [[ "$new_ssid" =~ ^[[:print:]]+$ ]] || die "Wi-Fi name must contain printable ASCII characters."
+        SSID="$new_ssid"
+        SSID_HEX="$(printf '%s' "$SSID" | od -An -tx1 | tr -d ' \n')"
+    fi
+
+    if [[ "$change_password" == "yes" ]]; then
+        while true; do
+            read -r -s -p "New Wi-Fi password (8-63 printable characters): " new_passphrase
+            printf '\n'
+            read -r -s -p "Confirm Wi-Fi password: " confirmation
+            printf '\n'
+            [[ "$new_passphrase" =~ ^[[:print:]]{8,63}$ ]] || {
+                warn "The Wi-Fi password must contain 8-63 printable characters."
+                continue
+            }
+            [[ "$new_passphrase" == "$confirmation" ]] || {
+                warn "The passwords do not match."
+                continue
+            }
+            break
+        done
+        PASSPHRASE="$new_passphrase"
+    else
+        PASSPHRASE="$(sed -n 's/^wpa_passphrase=//p' "$HOSTAPD_FILE")"
+        [[ "$PASSPHRASE" =~ ^[[:print:]]{8,63}$ ]] || die "Could not read the existing Wi-Fi password from the protected hostapd configuration."
+    fi
+
+    config_backup="$(mktemp "$CONFIG_DIR/.enra-wifi-config.XXXXXX")"
+    hostapd_backup="$(mktemp "$CONFIG_DIR/.enra-wifi-hostapd.XXXXXX")"
+    cp -a -- "$CONFIG_FILE" "$config_backup"
+    cp -a -- "$HOSTAPD_FILE" "$hostapd_backup"
+
+    if ! save_main_config || ! write_hostapd_config; then
+        wifi_restore_credentials "$config_backup" "$hostapd_backup"
+        rm -f -- "$config_backup" "$hostapd_backup"
+        die "Could not write the new Wi-Fi credentials. The previous configuration was restored."
+    fi
+
+    if ! systemctl restart enra-ap.service; then
+        wifi_restore_credentials "$config_backup" "$hostapd_backup"
+        rm -f -- "$config_backup" "$hostapd_backup"
+        die "The access point failed to restart. The previous Wi-Fi credentials were restored."
+    fi
+
+    if ! wait_for_ap_mode "$WIFI_IF"; then
+        wifi_restore_credentials "$config_backup" "$hostapd_backup"
+        rm -f -- "$config_backup" "$hostapd_backup"
+        die "The Wi-Fi adapter did not return to AP mode. The previous credentials were restored."
+    fi
+
+    rm -f -- "$config_backup" "$hostapd_backup"
+    unset PASSPHRASE new_passphrase confirmation
+    success "Wi-Fi credentials updated. Radio settings and network segments were left unchanged."
+}
+
+wifi() {
+    require_root wifi
+    require_systemd
+    load_config
+    [[ "$ACCESS_MODE" == "wifi" ]] || die "Wi-Fi settings are unavailable in wired-only mode."
+    [[ -f "$HOSTAPD_FILE" ]] || die "The ENRA hostapd configuration is missing. Run 'sudo enra setup wifi' first."
+
+    local choice
+    while true; do
+        printf '\nENRA Wi-Fi settings\n'
+        printf '  1) Show current settings\n'
+        printf '  2) Change SSID\n'
+        printf '  3) Change password\n'
+        printf '  4) Change SSID and password\n'
+        printf '  5) Exit\n'
+        read -r -p "Select an option [5]: " choice
+        case "$choice" in
+            1) wifi_show_settings ;;
+            2) wifi_update_credentials yes no ;;
+            3) wifi_update_credentials no yes ;;
+            4) wifi_update_credentials yes yes ;;
+            ""|5) return 0 ;;
+            *) warn "Select an option from 1 to 5." ;;
+        esac
+    done
+}
+
+
 setup_wifi() {
     require_root setup-wifi
     require_systemd
@@ -3898,6 +4021,7 @@ ENRA - espress0's Network Routing Architecture
 
 Usage:
   sudo enra setup                         Run the full interactive setup wizard
+  sudo enra wifi                          View/change the Wi-Fi SSID and password
   sudo enra setup hostname [name]         Change the Linux host hostname
   sudo enra setup interface <iface>       Add one Ethernet interface as a routed segment
   sudo enra setup <iface>                 Shortcut for adding a routed Ethernet segment
@@ -3958,6 +4082,7 @@ SELF_PATH="$(readlink -f "$0")"
 ACTION="${1:-help}"
 case "$ACTION" in
     setup) setup "${@:2}" ;;
+    wifi) wifi ;;
     status) status ;;
     devices) devices "${@:2}" ;;
     doctor) validate ;;
