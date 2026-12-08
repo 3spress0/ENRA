@@ -167,6 +167,7 @@ The installer places the `enra` command and updater in `/usr/local/sbin`.
 | Command | Purpose |
 |---|---|
 | `sudo enra setup` | Run the full interactive setup wizard. |
+| `sudo enra wifi` | View the current access-point settings or change the SSID/password without changing radio settings or network segments. |
 | `sudo enra status` | Show ENRA configuration and service health. |
 | `sudo enra /validate` | Check configuration, interfaces, firewall and services. |
 | `sudo enra preflight` | Check whether interfaces required by the selected access mode are available. |
@@ -190,7 +191,7 @@ A separately installed Wi-Fi DKMS driver is not removed by `sudo enra uninstall`
 
 ### Modular setup
 
-The full wizard is intended for first-time setup or a complete network redesign. For routine changes, use a focused setup command. These commands preserve unrelated network settings and only restart the service affected by the change.
+The full wizard is intended for first-time setup or a complete network redesign. For routine changes, use a focused setup command. These commands preserve unrelated network settings and only restart the service affected by the change. Use `sudo enra wifi` for the focused SSID/password menu; use `sudo enra setup wifi` when you also need to change the country, frequency, channel or security profile.
 
 | Command | Effect |
 |---|---|
