@@ -23,7 +23,7 @@ require_rule "$ENRA_SCRIPT" "Wi-Fi menu can change both credentials" '4) wifi_up
 require_rule "$ENRA_SCRIPT" "SSID validation enforces the 32-byte Wi-Fi limit" '"$ssid_bytes" -le 32'
 require_rule "$ENRA_SCRIPT" "Password input is hidden" 'read -r -s -p "New Wi-Fi password'
 require_rule "$ENRA_SCRIPT" "Password input is confirmed before applying" '[[ "$new_passphrase" == "$confirmation" ]]'
-require_rule "$ENRA_SCRIPT" "SSID-only changes preserve the existing password" 'sed -n \'s/^wpa_passphrase=//p\''
+require_rule "$ENRA_SCRIPT" "SSID-only changes preserve the existing password" 'PASSPHRASE="$(sed -n'
 require_rule "$ENRA_SCRIPT" "Credential changes retain the existing hostapd security profile" 'write_hostapd_config'
 require_rule "$ENRA_SCRIPT" "Credential changes restart only the access-point service" 'systemctl restart enra-ap.service'
 require_rule "$ENRA_SCRIPT" "Credential changes verify AP mode after restarting" 'wait_for_ap_mode "$WIFI_IF"'
