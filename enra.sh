@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-readonly ENRA_VERSION="0.11.0"
+readonly ENRA_VERSION="0.11.1"
 readonly CONFIG_DIR="${ENRA_CONFIG_DIR:-/etc/enra}"
 readonly CONFIG_FILE="${ENRA_CONFIG_FILE:-$CONFIG_DIR/enra.conf}"
 readonly HOSTAPD_FILE="${ENRA_HOSTAPD_FILE:-$CONFIG_DIR/hostapd.conf}"
@@ -2693,18 +2693,20 @@ devices_monitor() {
         ip link show dev "$iface" >/dev/null 2>&1 || die "Configured segment interface is unavailable: $iface"
     done
 
-    python3 - "$duration" "${#SEGMENT_IFACES[@]}" "${SEGMENT_IFACES[@]}" "${SEGMENT_NETWORKS[@]}" "${SEGMENT_NAMES[@]}" <<'PY'
+    python3 - "$duration" "$DNSMASQ_LEASE_FILE" "${#SEGMENT_IFACES[@]}" "${SEGMENT_IFACES[@]}" "${SEGMENT_NETWORKS[@]}" "${SEGMENT_NAMES[@]}" <<'PY'
 import ipaddress
 import selectors
 import socket
 import struct
+import subprocess
 import sys
 import time
 from datetime import datetime
 
 duration_text = sys.argv[1]
-segment_count = int(sys.argv[2])
-arguments = sys.argv[3:]
+lease_file = sys.argv[2]
+segment_count = int(sys.argv[3])
+arguments = sys.argv[4:]
 
 if len(arguments) != segment_count * 3:
     raise SystemExit("The routed segment configuration is incomplete.")
@@ -2773,6 +2775,68 @@ def find_segment(address):
 def endpoint(address, port):
     return address if port is None else f"{address}:{port}"
 
+device_inventory = {}
+
+def refresh_inventory():
+    now = int(time.time())
+    try:
+        with open(lease_file, encoding="utf-8") as leases:
+            for line in leases:
+                fields = line.split()
+                if len(fields) < 3:
+                    continue
+                try:
+                    expiry = int(fields[0])
+                    address = str(ipaddress.IPv4Address(fields[2]))
+                except ValueError:
+                    continue
+                if expiry != 0 and expiry <= now:
+                    continue
+                entry = device_inventory.setdefault(address, {})
+                mac = fields[1].lower()
+                if mac != "*":
+                    entry["mac"] = mac
+                hostname = fields[3] if len(fields) > 3 else ""
+                if hostname and hostname != "*":
+                    entry["hostname"] = hostname
+    except OSError:
+        pass
+
+    for segment in segments:
+        result = subprocess.run(
+            ["ip", "neigh", "show", "dev", segment["iface"]],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        for line in result.stdout.splitlines():
+            fields = line.split()
+            if not fields:
+                continue
+            try:
+                address = str(ipaddress.IPv4Address(fields[0]))
+            except ValueError:
+                continue
+            if "lladdr" not in fields:
+                continue
+            mac_index = fields.index("lladdr") + 1
+            if mac_index >= len(fields):
+                continue
+            entry = device_inventory.setdefault(address, {})
+            entry["mac"] = fields[mac_index].lower()
+
+def device_label(address):
+    entry = device_inventory.get(address, {})
+    hostname = entry.get("hostname", "")
+    mac = entry.get("mac", "")
+    if hostname and mac:
+        return f"{hostname} | {mac}"
+    if hostname:
+        return hostname
+    if mac:
+        return f"MAC {mac}"
+    return "UNKNOWN DEVICE"
+
 selector = selectors.DefaultSelector()
 capture_sockets = []
 flows = {}
@@ -2802,9 +2866,9 @@ try:
         if sys.stdout.isatty():
             sys.stdout.write("\033[2J\033[H")
 
+        refresh_inventory()
         print(f"ENRA device communication - {datetime.now().strftime('%H:%M:%S')}")
-        print(f"{'SOURCE SEGMENT':16} {'DESTINATION':16} {'SOURCE':22} {'DESTINATION':22} {'PROTO':6} {'IN':>7} {'FORWARDED':>10} {'STATUS':14} {'LAST SEEN':>9}")
-        print("-" * 132)
+        print("")
 
         visible_flows = sorted(flows.values(), key=lambda flow: flow["last_seen"], reverse=True)[:30]
         if not visible_flows:
@@ -2812,12 +2876,12 @@ try:
         for flow in visible_flows:
             age = max(0.0, now - flow["last_seen"])
             status = "FORWARDED" if flow["forwarded"] else "NO EGRESS"
+            print(f"{flow['source_name']} -> {flow['destination_name']}")
+            print(f"  SOURCE DEVICE:      {endpoint(flow['source'], flow['source_port'])} | {device_label(flow['source'])}")
+            print(f"  DESTINATION DEVICE: {endpoint(flow['destination'], flow['destination_port'])} | {device_label(flow['destination'])}")
             print(
-                f"{flow['source_name'][:16]:16} {flow['destination_name'][:16]:16} "
-                f"{endpoint(flow['source'], flow['source_port'])[:22]:22} "
-                f"{endpoint(flow['destination'], flow['destination_port'])[:22]:22} "
-                f"{flow['protocol']:6} {flow['observed']:7d} {flow['forwarded']:10d} "
-                f"{status:14} {age:8.1f}s"
+                f"  {flow['protocol']} | IN {flow['observed']} | FORWARDED {flow['forwarded']} | "
+                f"{status} | LAST SEEN {age:.1f}s\n"
             )
         print("\nNO EGRESS means ENRA saw the incoming packet but no matching packet leaving the destination segment.")
         print("Traffic between devices on the same segment does not need to pass through ENRA and is not reliably visible.")
