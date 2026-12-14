@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-readonly ENRA_VERSION="0.10.9"
+readonly ENRA_VERSION="0.11.0"
 readonly CONFIG_DIR="${ENRA_CONFIG_DIR:-/etc/enra}"
 readonly CONFIG_FILE="${ENRA_CONFIG_FILE:-$CONFIG_DIR/enra.conf}"
 readonly HOSTAPD_FILE="${ENRA_HOSTAPD_FILE:-$CONFIG_DIR/hostapd.conf}"
@@ -2664,10 +2664,254 @@ finally:
 PY
 }
 
+
+devices_monitor() {
+    require_root devices-monitor
+    local duration="" iface
+    while [[ "$#" -gt 0 ]]; do
+        case "$1" in
+            --duration)
+                [[ "$#" -ge 2 ]] || die "Usage: sudo enra devices monitor [--duration seconds]"
+                [[ "$2" =~ ^[0-9]+$ ]] || die "Monitor duration must be a whole number of seconds."
+                (( 10#$2 >= 1 && 10#$2 <= 86400 )) || die "Monitor duration must be between 1 and 86400 seconds."
+                duration="$((10#$2))"
+                shift 2
+                ;;
+            -h|--help)
+                printf 'Usage: sudo enra devices monitor [--duration seconds]\n'
+                return 0
+                ;;
+            *)
+                die "Usage: sudo enra devices monitor [--duration seconds]"
+                ;;
+        esac
+    done
+    (( ${#SEGMENT_IFACES[@]} >= 2 )) || die "Device communication monitoring requires at least two routed segments."
+    (( ${#SEGMENT_IFACES[@]} == ${#SEGMENT_NETWORKS[@]} && ${#SEGMENT_IFACES[@]} == ${#SEGMENT_NAMES[@]} )) ||
+        die "The routed segment configuration is incomplete."
+    for iface in "${SEGMENT_IFACES[@]}"; do
+        ip link show dev "$iface" >/dev/null 2>&1 || die "Configured segment interface is unavailable: $iface"
+    done
+
+    python3 - "$duration" "${#SEGMENT_IFACES[@]}" "${SEGMENT_IFACES[@]}" "${SEGMENT_NETWORKS[@]}" "${SEGMENT_NAMES[@]}" <<'PY'
+import ipaddress
+import selectors
+import socket
+import struct
+import sys
+import time
+from datetime import datetime
+
+duration_text = sys.argv[1]
+segment_count = int(sys.argv[2])
+arguments = sys.argv[3:]
+
+if len(arguments) != segment_count * 3:
+    raise SystemExit("The routed segment configuration is incomplete.")
+
+interfaces = arguments[:segment_count]
+networks = arguments[segment_count:segment_count * 2]
+names = arguments[segment_count * 2:]
+
+segments = []
+for iface, network, name in zip(interfaces, networks, names):
+    try:
+        socket.if_nametoindex(iface)
+        parsed_network = ipaddress.ip_network(network, strict=False)
+    except (OSError, ValueError) as error:
+        raise SystemExit(f"Cannot monitor {iface}: {error}")
+    segments.append({"iface": iface, "name": name, "network": parsed_network})
+
+VLAN_TYPES = {0x8100, 0x88A8, 0x9100}
+PACKET_OUTGOING = getattr(socket, "PACKET_OUTGOING", 4)
+PROTOCOLS = {1: "ICMP", 6: "TCP", 17: "UDP"}
+
+def parse_ipv4(frame):
+    if len(frame) < 14:
+        return None
+
+    ethertype = struct.unpack_from("!H", frame, 12)[0]
+    offset = 14
+    while ethertype in VLAN_TYPES:
+        if len(frame) < offset + 4:
+            return None
+        ethertype = struct.unpack_from("!H", frame, offset + 2)[0]
+        offset += 4
+
+    if ethertype != 0x0800 or len(frame) < offset + 20:
+        return None
+
+    version_ihl = frame[offset]
+    if version_ihl >> 4 != 4:
+        return None
+
+    header_length = (version_ihl & 0x0F) * 4
+    total_length = struct.unpack_from("!H", frame, offset + 2)[0]
+    if header_length < 20 or total_length < header_length or len(frame) < offset + header_length:
+        return None
+
+    protocol = frame[offset + 9]
+    source = socket.inet_ntoa(frame[offset + 12:offset + 16])
+    destination = socket.inet_ntoa(frame[offset + 16:offset + 20])
+    fragment_offset = struct.unpack_from("!H", frame, offset + 6)[0] & 0x1FFF
+    source_port = destination_port = None
+
+    if protocol in (6, 17) and fragment_offset == 0:
+        transport_offset = offset + header_length
+        if total_length >= header_length + 4 and len(frame) >= transport_offset + 4:
+            source_port, destination_port = struct.unpack_from("!HH", frame, transport_offset)
+
+    return source, destination, protocol, source_port, destination_port, total_length
+
+def find_segment(address):
+    parsed_address = ipaddress.IPv4Address(address)
+    for segment in segments:
+        if parsed_address in segment["network"]:
+            return segment
+    return None
+
+def endpoint(address, port):
+    return address if port is None else f"{address}:{port}"
+
+selector = selectors.DefaultSelector()
+capture_sockets = []
+flows = {}
+refresh_interval = 1.0
+next_refresh = time.monotonic()
+deadline = time.monotonic() + int(duration_text) if duration_text else None
+
+print("ENRA live device communication monitor")
+print("Monitoring IPv4 traffic routed between configured ENRA segments.")
+print("IN = packets received from the source segment; FORWARDED = packets observed leaving the destination segment.")
+print("No packet payload is captured. Press Ctrl+C to stop.\n", flush=True)
+
+try:
+    for segment in segments:
+        try:
+            capture = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0003))
+            capture.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 * 1024 * 1024)
+            capture.bind((segment["iface"], 0))
+            capture.setblocking(False)
+            selector.register(capture, selectors.EVENT_READ, segment["iface"])
+            capture_sockets.append(capture)
+        except OSError as error:
+            raise SystemExit(f"Cannot capture traffic on {segment['iface']}: {error}")
+
+    def render():
+        now = time.monotonic()
+        if sys.stdout.isatty():
+            sys.stdout.write("\033[2J\033[H")
+
+        print(f"ENRA device communication - {datetime.now().strftime('%H:%M:%S')}")
+        print(f"{'SOURCE SEGMENT':16} {'DESTINATION':16} {'SOURCE':22} {'DESTINATION':22} {'PROTO':6} {'IN':>7} {'FORWARDED':>10} {'STATUS':14} {'LAST SEEN':>9}")
+        print("-" * 132)
+
+        visible_flows = sorted(flows.values(), key=lambda flow: flow["last_seen"], reverse=True)[:30]
+        if not visible_flows:
+            print("Waiting for inter-segment device traffic...")
+        for flow in visible_flows:
+            age = max(0.0, now - flow["last_seen"])
+            status = "FORWARDED" if flow["forwarded"] else "NO EGRESS"
+            print(
+                f"{flow['source_name'][:16]:16} {flow['destination_name'][:16]:16} "
+                f"{endpoint(flow['source'], flow['source_port'])[:22]:22} "
+                f"{endpoint(flow['destination'], flow['destination_port'])[:22]:22} "
+                f"{flow['protocol']:6} {flow['observed']:7d} {flow['forwarded']:10d} "
+                f"{status:14} {age:8.1f}s"
+            )
+        print("\nNO EGRESS means ENRA saw the incoming packet but no matching packet leaving the destination segment.")
+        print("Traffic between devices on the same segment does not need to pass through ENRA and is not reliably visible.")
+        sys.stdout.flush()
+
+    render()
+    while deadline is None or time.monotonic() < deadline:
+        timeout = 0.5
+        if deadline is not None:
+            timeout = min(timeout, max(0.0, deadline - time.monotonic()))
+
+        for key, _ in selector.select(timeout):
+            capture = key.fileobj
+            iface = key.data
+            while True:
+                try:
+                    frame, address = capture.recvfrom(65535)
+                except BlockingIOError:
+                    break
+                except OSError:
+                    break
+
+                parsed = parse_ipv4(frame)
+                if parsed is None:
+                    continue
+
+                source, destination, protocol, source_port, destination_port, packet_length = parsed
+                source_segment = find_segment(source)
+                destination_segment = find_segment(destination)
+                if source_segment is None or destination_segment is None:
+                    continue
+                if source_segment["iface"] == destination_segment["iface"]:
+                    continue
+
+                packet_type = address[2] if len(address) > 2 else 0
+                if packet_type == PACKET_OUTGOING:
+                    if iface != destination_segment["iface"]:
+                        continue
+                    counter = "forwarded"
+                else:
+                    if iface != source_segment["iface"]:
+                        continue
+                    counter = "observed"
+
+                key_tuple = (source, source_port, destination, destination_port, protocol)
+                now = time.monotonic()
+                flow = flows.get(key_tuple)
+                if flow is None:
+                    if len(flows) >= 250:
+                        oldest = min(flows, key=lambda item: flows[item]["last_seen"])
+                        del flows[oldest]
+                    flow = {
+                        "source": source,
+                        "source_port": source_port,
+                        "destination": destination,
+                        "destination_port": destination_port,
+                        "source_name": source_segment["name"],
+                        "destination_name": destination_segment["name"],
+                        "protocol": PROTOCOLS.get(protocol, f"IP/{protocol}"),
+                        "observed": 0,
+                        "forwarded": 0,
+                        "observed_bytes": 0,
+                        "forwarded_bytes": 0,
+                        "last_seen": now,
+                    }
+                    flows[key_tuple] = flow
+
+                flow[counter] += 1
+                flow[f"{counter}_bytes"] += packet_length
+                flow["last_seen"] = now
+
+        if time.monotonic() >= next_refresh:
+            render()
+            next_refresh = time.monotonic() + refresh_interval
+
+    render()
+except KeyboardInterrupt:
+    print("\nMonitor stopped.", flush=True)
+finally:
+    for capture in capture_sockets:
+        capture.close()
+    selector.close()
+PY
+}
+
 devices() {
     [[ -f "$CONFIG_FILE" ]] || die "ENRA is not configured. Run: sudo enra setup"
     load_config
     [[ "$NETWORK_MODE" == "routed" ]] || die "Device inventory is currently available in Routed mode."
+    if [[ "${1:-}" == "monitor" ]]; then
+        shift
+        devices_monitor "$@"
+        return
+    fi
     local scan_mode=no scan_target="" now iface ip_addr mac state expiry lease_mac lease_ip lease_host i
     local -A device_macs=() device_hosts=() device_states=() device_ifaces=()
     if [[ "${1:-}" == "scan" ]]; then
@@ -2680,7 +2924,7 @@ devices() {
         fi
         require_root devices-scan
     elif [[ "$#" -gt 0 ]]; then
-        die "Usage: sudo enra devices [scan [IPv4-address]]"
+        die "Usage: sudo enra devices [scan [IPv4-address] | monitor [--duration seconds]]"
     fi
     now="$(date +%s)"
     if [[ -r "$DNSMASQ_LEASE_FILE" ]]; then
@@ -4033,6 +4277,7 @@ Usage:
   sudo enra setup dhcp <list|reserve|remove> Manage static DHCP reservations
   sudo enra devices                       Show connected and recently leased devices
   sudo enra devices scan [IPv4-address]   Actively scan ENRA LANs using ARP
+  sudo enra devices monitor [--duration seconds] Monitor routed traffic between ENRA segments
   sudo enra doctor                        Run configuration and service diagnostics
   sudo enra help                          Show this help
   sudo enra status      Show configuration and service health
