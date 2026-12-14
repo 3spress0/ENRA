@@ -217,6 +217,8 @@ The full wizard is intended for first-time setup or a complete network redesign.
 | `sudo enra setup dns [IPv4]` | Change the upstream DNS resolver for routed clients. |
 | `sudo enra devices` | Show DHCP leases and observed neighbour entries by segment. |
 | `sudo enra devices scan` | Actively discover devices on every configured segment using ARP. |
+| `sudo enra devices monitor` | Observe IPv4 traffic routed between different ENRA segments in real time. |
+| `sudo enra devices monitor --duration 30` | Monitor inter-segment traffic for 30 seconds, then exit. |
 | `sudo enra devices scan 10.60.0.116` | Probe one IPv4 address across every configured segment, including devices retaining an old static address. |
 | `sudo enra setup dhcp list` | List static DHCP reservations. |
 | `sudo enra setup dhcp reserve ens38 AA:BB:CC:DD:EE:FF 10.43.0.50 pc` | Reserve an address for a device. |
@@ -225,6 +227,8 @@ The full wizard is intended for first-time setup or a complete network redesign.
 | `sudo enra help` | Show available commands and usage. |
 
 DHCP reservations are stored in the ENRA configuration and written into dnsmasq. The reserved address must belong to the selected segment subnet and cannot be its gateway. Reservations survive service restarts and ENRA updates. `enra devices` combines unexpired DHCP leases with kernel neighbour entries. A DHCP lease alone does not mean that a device is currently online; the neighbour state is shown separately when available. Run `sudo enra devices scan` to actively discover devices with ARP. Supply an IPv4 address to probe that address on each configured segment, which can locate a device that still has an address from an older network configuration.
+
+`enra devices monitor` passively observes IPv4 packets entering and leaving ENRA's configured routed segment interfaces. The `IN` count records packets received from a source segment; `FORWARDED` records matching packets observed leaving the destination segment. This helps identify which devices are exchanging traffic across routed segments and whether ENRA is forwarding the packets. `NO EGRESS` means ENRA observed an incoming packet but did not observe a matching packet leaving the destination segment; the packet may have been blocked or dropped. The monitor does not capture packet payloads. Traffic between devices on the same network segment does not need to cross ENRA and is not reliably visible.
 
 Pair firewall rules are bidirectional. For example, `sudo enra setup firewall allow ens38 ens34` allows only those two routed segments to initiate connections to each other. Use `sudo enra setup firewall allow-all` when every ENRA segment and the hosts on ENRA's directly connected upstream subnet(s) should be able to communicate. Upstream access is limited to IPv4 source networks configured directly on the selected uplink; it does not open forwarding from unrelated interfaces or arbitrary routed Internet sources. Use `sudo enra setup firewall isolate-upstream` to keep segment-to-segment communication open while blocking new upstream-to-segment connections.
 
