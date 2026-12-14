@@ -79,7 +79,14 @@ SEGMENT_DHCP_STARTS=("10.42.0.50" "10.43.0.50")
 SEGMENT_DHCP_ENDS=("10.42.0.200" "10.43.0.200")
 EOF
 
+device_a_mac="$(ip -n "$device_a" -o link show dev a0 | awk '{for (i=1;i<=NF;i++) if ($i=="link/ether") {print $(i+1); exit}}')"
+device_b_mac="$(ip -n "$device_b" -o link show dev b0 | awk '{for (i=1;i<=NF;i++) if ($i=="link/ether") {print $(i+1); exit}}')"
+expiry="$(( $(date +%s) + 3600 ))"
+printf '%s %s 10.42.0.10 pico-test *\n%s %s 10.43.0.10 dmz-test *\n' \
+    "$expiry" "$device_a_mac" "$expiry" "$device_b_mac" > "$tmp/dnsmasq.leases"
+
 ip netns exec "$router" env ENRA_CONFIG_DIR="$tmp" ENRA_CONFIG_FILE="$tmp/enra.conf" \
+    ENRA_DNSMASQ_LEASE_FILE="$tmp/dnsmasq.leases" \
     bash "$ENRA_SCRIPT" devices monitor --duration 5 > "$tmp/monitor.log" 2>&1 &
 monitor_pid=$!
 
@@ -111,6 +118,26 @@ grep -Fq "Wi-Fi" "$tmp/monitor.log" || {
 grep -Fq "DMZ" "$tmp/monitor.log" || {
     cat "$tmp/monitor.log" >&2
     printf 'The monitor did not identify the destination segment.\n' >&2
+    exit 1
+}
+grep -Fq "pico-test" "$tmp/monitor.log" || {
+    cat "$tmp/monitor.log" >&2
+    printf 'The monitor did not identify the source device hostname.\n' >&2
+    exit 1
+}
+grep -Fq "dmz-test" "$tmp/monitor.log" || {
+    cat "$tmp/monitor.log" >&2
+    printf 'The monitor did not identify the destination device hostname.\n' >&2
+    exit 1
+}
+grep -Fq "$device_a_mac" "$tmp/monitor.log" || {
+    cat "$tmp/monitor.log" >&2
+    printf 'The monitor did not identify the source device MAC address.\n' >&2
+    exit 1
+}
+grep -Fq "$device_b_mac" "$tmp/monitor.log" || {
+    cat "$tmp/monitor.log" >&2
+    printf 'The monitor did not identify the destination device MAC address.\n' >&2
     exit 1
 }
 
