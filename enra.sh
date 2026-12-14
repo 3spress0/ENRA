@@ -2783,7 +2783,7 @@ deadline = time.monotonic() + int(duration_text) if duration_text else None
 print("ENRA live device communication monitor")
 print("Monitoring IPv4 traffic routed between configured ENRA segments.")
 print("IN = packets received from the source segment; FORWARDED = packets observed leaving the destination segment.")
-print("No packet payload is captured. Press Ctrl+C to stop.\n", flush=True)
+print("No packet payload is inspected or stored. Press Ctrl+C to stop.\n", flush=True)
 
 try:
     for segment in segments:
@@ -2879,14 +2879,11 @@ try:
                         "protocol": PROTOCOLS.get(protocol, f"IP/{protocol}"),
                         "observed": 0,
                         "forwarded": 0,
-                        "observed_bytes": 0,
-                        "forwarded_bytes": 0,
                         "last_seen": now,
                     }
                     flows[key_tuple] = flow
 
                 flow[counter] += 1
-                flow[f"{counter}_bytes"] += packet_length
                 flow["last_seen"] = now
 
         if time.monotonic() >= next_refresh:
