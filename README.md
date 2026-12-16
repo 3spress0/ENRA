@@ -36,6 +36,10 @@ ENRA turns a compatible Linux computer — a spare PC, mini PC, server or virtua
 - Hardware recovery by MAC address, persistent link monitoring and hotplug support.
 - Runs on systemd Linux distributions using APT (Debian, Ubuntu), DNF (Fedora, RHEL, Rocky Linux, AlmaLinux), Pacman (Arch Linux, Manjaro, EndeavourOS) or Zypper (openSUSE).
 
+![ENRA guided setup wizard demo](docs/assets/setup-wizard.gif)
+
+*Guided setup wizard: Wi-Fi access point with one additional routed Ethernet segment.*
+
 ## Get started
 
 Open a terminal on the Linux system that will run ENRA and execute:
