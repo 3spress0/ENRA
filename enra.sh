@@ -1770,7 +1770,7 @@ setup_full() {
     fi
     printf 'ENRA services: enra-devices.service, enra-network.service'
     [[ "$ACCESS_MODE" != "wifi" ]] || printf ', enra-ap.service'
-    [[ "$NETWORK_MODE" != "routed" ]] || printf ', enra-dnsmasq.service'
+    [[ "$NETWORK_MODE" != "routed" ]] || printf ', enra-dnsmasq.service, enra-discovery-relay.service'
     printf '\nRun "enra status" to inspect service health.\n'
 }
 
@@ -3684,7 +3684,7 @@ refresh() {
     systemctl daemon-reload
     local -a enable_units=(enra-devices.service enra-network.service enra-hotplug-scan.service enra-link-monitor.service)
     if [[ "$ACCESS_MODE" == "wifi" ]]; then enable_units+=(enra-ap.service); fi
-    if [[ "$NETWORK_MODE" == "routed" ]]; then enable_units+=(enra-dnsmasq.service); fi
+    if [[ "$NETWORK_MODE" == "routed" ]]; then enable_units+=(enra-dnsmasq.service enra-discovery-relay.service); fi
     systemctl enable "${enable_units[@]}"
     if [[ "$NETWORK_MODE" != "routed" ]]; then systemctl disable enra-dnsmasq.service >/dev/null 2>&1 || true; systemctl disable --now enra-discovery-relay.service >/dev/null 2>&1 || true; fi
     systemctl restart enra-devices.service
