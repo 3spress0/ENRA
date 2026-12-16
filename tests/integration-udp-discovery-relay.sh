@@ -21,10 +21,12 @@ dmz="enra-discovery-dmz-$$"
 namespaces=("$router" "$pico" "$dmz")
 relay_pid=""
 dmz_pid=""
+pico_responder_pid=""
 
 cleanup() {
     [[ -z "$relay_pid" ]] || kill "$relay_pid" >/dev/null 2>&1 || true
     [[ -z "$dmz_pid" ]] || kill "$dmz_pid" >/dev/null 2>&1 || true
+    [[ -z "$pico_responder_pid" ]] || kill "$pico_responder_pid" >/dev/null 2>&1 || true
     for namespace in "${namespaces[@]}"; do
         ip netns del "$namespace" >/dev/null 2>&1 || true
     done
@@ -150,8 +152,10 @@ dmz_pid=""
 
 cat > "$TMP_DIR/enra.conf" <<'EOF'
 NETWORK_MODE="routed"
+UPLINK_IF="r-dmz"
 ALLOW_INTER_SEGMENT_TRAFFIC=false
-SEGMENT_IFACES=("r-wifi" "r-dmz")
+ALLOW_UPSTREAM_SEGMENT_TRAFFIC=false
+SEGMENT_IFACES=("r-wifi")
 SEGMENT_ALLOW_PAIRS=()
 EOF
 
@@ -174,6 +178,76 @@ else
     printf 'Discovery was not blocked by the segment-pair policy.\n' >&2
     exit 1
 fi
+
+cat > "$TMP_DIR/pico-responder.py" <<'PY'
+import json
+import socket
+import sys
+
+ready = sys.argv[1]
+sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+sock.bind(("0.0.0.0", 5005))
+open(ready, "w").close()
+sock.settimeout(5)
+data, address = sock.recvfrom(1024)
+if data != b"DMZ_DISCOVER_V1":
+    raise SystemExit("unexpected discovery payload")
+probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+probe.connect(address)
+ip = probe.getsockname()[0]
+probe.close()
+sock.sendto(json.dumps({"service": "dmz", "ip": ip, "mqtt_port": 1883}).encode(), address)
+PY
+
+start_pico_responder() {
+    local ready="$TMP_DIR/pico-ready"
+    rm -f "$ready"
+    ip netns exec "$pico" python3 "$TMP_DIR/pico-responder.py" "$ready" >"$TMP_DIR/pico.log" 2>&1 &
+    pico_responder_pid=$!
+    for _ in {1..40}; do
+        [[ -f "$ready" ]] && return 0
+        if ! kill -0 "$pico_responder_pid" 2>/dev/null; then break; fi
+        sleep 0.1
+    done
+    cat "$TMP_DIR/pico.log" >&2
+    printf 'Pico-side responder did not start.\n' >&2
+    return 1
+}
+
+run_upstream_client() {
+    local expected="$1"
+    ip netns exec "$dmz" python3 - "$expected" <<'PY'
+import json
+import socket
+import sys
+
+expected = sys.argv[1]
+sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+sock.settimeout(1.5)
+sock.sendto(b"DMZ_DISCOVER_V1", ("10.44.0.255", 5005))
+data, _ = sock.recvfrom(1024)
+reply = json.loads(data.decode())
+assert reply["service"] == "dmz", reply
+assert reply["ip"] == expected, reply
+print(reply["ip"])
+PY
+}
+
+pico_responder_pid=""
+start_pico_responder
+if run_upstream_client 10.42.0.113 >/dev/null 2>&1; then
+    printf 'Upstream-to-segment discovery bypassed the upstream access policy.\n' >&2
+    exit 1
+fi
+wait "$pico_responder_pid" 2>/dev/null || true
+pico_responder_pid=""
+
+sed -i 's/ALLOW_UPSTREAM_SEGMENT_TRAFFIC=false/ALLOW_UPSTREAM_SEGMENT_TRAFFIC=true/' "$TMP_DIR/enra.conf"
+start_pico_responder
+run_upstream_client 10.42.0.113
+wait "$pico_responder_pid" 2>/dev/null || true
+pico_responder_pid=""
 
 wait "$dmz_pid" 2>/dev/null || true
 dmz_pid=""
