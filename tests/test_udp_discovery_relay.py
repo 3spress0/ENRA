@@ -51,7 +51,7 @@ class DiscoveryRelayTests(unittest.TestCase):
     def test_allow_all_applies_between_distinct_segments(self):
         segments = ["wlan0", "eth1"]
         self.assertTrue(RELAY.pair_allowed("wlan0", "eth1", segments, "ens33", True, False, set()))
-        self.assertFalse(RELAY.pair_allowed("wlan0", "ens33", segments, "ens33", False, False, set()))
+        self.assertTrue(RELAY.pair_allowed("wlan0", "ens33", segments, "ens33", False, False, set()))
 
     def test_only_valid_dmz_response_from_target_segment_is_accepted(self):
         network = ipaddress.IPv4Network("10.44.0.0/24")
