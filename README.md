@@ -131,11 +131,11 @@ Wi-Fi mode is suitable when clients need wireless access. Wired-only mode requir
 
 ## Cross-segment UDP discovery
 
-In Routed mode, ENRA runs `enra-discovery-relay.service` to relay the AEGIS DMZ discovery request between routed segments. It listens for the existing `DMZ_DISCOVER_V1` UDP broadcast on port `5005`, derives each segment's current broadcast address from its active interface configuration, and forwards requests only across segment pairs permitted by `ALLOW_INTER_SEGMENT_TRAFFIC` or `SEGMENT_ALLOW_PAIRS`.
+In Routed mode, ENRA runs `enra-discovery-relay.service` to relay the AEGIS DMZ discovery request across routed interfaces. It listens for the existing `DMZ_DISCOVER_V1` UDP broadcast on port `5005`, derives each active interface's current broadcast address, and applies the existing routed access policy: segment-to-segment requests follow `ALLOW_INTER_SEGMENT_TRAFFIC` and `SEGMENT_ALLOW_PAIRS`; segment-to-upstream requests follow ENRA's existing outbound allowance; upstream-to-segment requests require `ALLOW_UPSTREAM_SEGMENT_TRAFFIC=true`.
 
 The DMZ response is returned to the original device and source port through the interface on which its request arrived. ENRA refreshes the configured segment list and interface addresses when processing discovery requests, so DHCP address changes and routed segment updates do not require a fixed DMZ address, DHCP reservation or Pico firmware change. The relay is local to ENRA and does not enable IP forwarding or add a general inter-segment firewall rule.
 
-The existing discovery response includes the MQTT broker credentials. As with direct DMZ discovery, any device on a segment pair permitted to use this relay can request those credentials. Only allow trusted segments to communicate, and treat the MQTT credentials as available to hosts on those segments.
+The existing discovery response includes the MQTT broker credentials. As with direct DMZ discovery, any device on an interface path permitted to use this relay can request those credentials. Only allow trusted network paths to communicate, and treat the MQTT credentials as available to hosts on those paths.
 
 ## Wi-Fi security
 
