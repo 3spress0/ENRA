@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-readonly ENRA_VERSION="0.11.1"
+readonly ENRA_VERSION="0.11.2"
 readonly CONFIG_DIR="${ENRA_CONFIG_DIR:-/etc/enra}"
 readonly CONFIG_FILE="${ENRA_CONFIG_FILE:-$CONFIG_DIR/enra.conf}"
 readonly HOSTAPD_FILE="${ENRA_HOSTAPD_FILE:-$CONFIG_DIR/hostapd.conf}"
@@ -1470,7 +1470,7 @@ EOF
     done
 }
 install_services() {
-    local hostapd_bin="" dnsmasq_bin update_source
+    local hostapd_bin="" dnsmasq_bin update_source helper_source
     if [[ "$ACCESS_MODE" == "wifi" ]]; then
         hostapd_bin="$(command -v hostapd 2>/dev/null || true)"
         [[ -n "$hostapd_bin" ]] || die "hostapd is required for Wi-Fi access-point mode."
@@ -1482,6 +1482,10 @@ install_services() {
     update_source="$(dirname "$SELF_PATH")/update.sh"
     if [[ -f "$update_source" && "$(readlink -f "$update_source")" != "$UPDATE_SCRIPT" ]]; then
         install -D -m 0755 "$update_source" "$UPDATE_SCRIPT"
+    fi
+    helper_source="$(dirname "$SELF_PATH")/udp_discovery_relay.py"
+    if [[ -f "$helper_source" ]]; then
+        install -D -m 0755 "$helper_source" /usr/local/lib/enra/udp_discovery_relay.py
     fi
     cat > /etc/systemd/system/enra-devices.service <<'EOF'
 [Unit]
@@ -1559,6 +1563,28 @@ ExecStop=/usr/local/sbin/enra network-down
 [Install]
 WantedBy=multi-user.target
 EOF
+    if [[ "$NETWORK_MODE" == "routed" ]]; then
+        [[ -r /usr/local/lib/enra/udp_discovery_relay.py ]] ||
+            die "The ENRA UDP discovery relay is missing. Reinstall ENRA with udp_discovery_relay.py."
+        cat > /etc/systemd/system/enra-discovery-relay.service <<'EOF'
+[Unit]
+Description=ENRA routed UDP DMZ discovery relay
+Wants=network-pre.target
+After=network-pre.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/enra discovery-relay
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    else
+        systemctl disable --now enra-discovery-relay.service >/dev/null 2>&1 || true
+        rm -f /etc/systemd/system/enra-discovery-relay.service
+    fi
     if [[ "$ACCESS_MODE" == "wifi" ]]; then
         cat > /etc/systemd/system/enra-ap.service <<EOF
 [Unit]
@@ -1675,14 +1701,14 @@ setup_full() {
     # ENRA owns these units; the AP unit exists only in Wi-Fi access mode.
     systemctl unmask enra-devices.service enra-network.service enra-hotplug-scan.service enra-link-monitor.service
     if [[ "$ACCESS_MODE" == "wifi" ]]; then systemctl unmask enra-ap.service; fi
-    if [[ "$NETWORK_MODE" == "routed" ]]; then systemctl unmask enra-dnsmasq.service; fi
+    if [[ "$NETWORK_MODE" == "routed" ]]; then systemctl unmask enra-dnsmasq.service enra-discovery-relay.service; fi
     systemctl daemon-reload
     log "Enabling ENRA services..."
     local -a enable_units=(enra-devices.service enra-network.service enra-hotplug-scan.service enra-link-monitor.service)
     if [[ "$ACCESS_MODE" == "wifi" ]]; then enable_units+=(enra-ap.service); else
         systemctl disable --now enra-ap.service >/dev/null 2>&1 || true
     fi
-    if [[ "$NETWORK_MODE" == "routed" ]]; then enable_units+=(enra-dnsmasq.service); else
+    if [[ "$NETWORK_MODE" == "routed" ]]; then enable_units+=(enra-dnsmasq.service enra-discovery-relay.service); else
         systemctl disable enra-dnsmasq.service >/dev/null 2>&1 || true
     fi
     systemctl enable "${enable_units[@]}"
@@ -1690,6 +1716,10 @@ setup_full() {
     systemctl restart enra-devices.service || die "Could not bring network interfaces up. Check journalctl -u enra-devices.service."
     log "Starting ENRA network service..."
     systemctl restart enra-network.service || die "Network setup failed. Check journalctl -u enra-network.service."
+    if [[ "$NETWORK_MODE" == "routed" ]]; then
+        systemctl restart enra-discovery-relay.service ||
+            die "ENRA UDP discovery relay failed. Check journalctl -u enra-discovery-relay.service."
+    fi
     if [[ "$ACCESS_MODE" == "wifi" ]]; then
         log "Starting ENRA access point service..."
         systemctl reset-failed enra-ap.service 2>/dev/null || true
@@ -2130,7 +2160,7 @@ reconcile() (
     systemctl start enra-devices.service || warn "Could not start ENRA device bring-up service."
 
     if [[ "$ACCESS_MODE" == "wired" ]]; then
-        systemctl reset-failed enra-network.service enra-dnsmasq.service enra-hotplug-scan.service 2>/dev/null || true
+        systemctl reset-failed enra-network.service enra-dnsmasq.service enra-discovery-relay.service enra-hotplug-scan.service 2>/dev/null || true
         if [[ "$restart_stack" == "yes" ]] && systemctl is-active --quiet enra-network.service; then
             systemctl restart enra-network.service || {
                 rm -f "$READY_MARKER"
@@ -2169,7 +2199,7 @@ reconcile() (
         return 0
     }
 
-    systemctl reset-failed enra-network.service enra-dnsmasq.service enra-hotplug-scan.service 2>/dev/null || true
+    systemctl reset-failed enra-network.service enra-dnsmasq.service enra-discovery-relay.service enra-hotplug-scan.service 2>/dev/null || true
     if [[ "$ENRA_INTERFACE_REBOUND" == "yes" ]]; then
         systemctl reset-failed enra-ap.service 2>/dev/null || true
     fi
@@ -3087,6 +3117,7 @@ status() {
     service_report "Link monitor" enra-link-monitor.service
     service_report "NIC integration scan" enra-hotplug-scan.service
     service_report "Network" enra-network.service
+    if [[ "$NETWORK_MODE" == "routed" ]]; then service_report "Discovery relay" enra-discovery-relay.service; fi
     if [[ "$ACCESS_MODE" == "wifi" ]]; then service_report "Access point (hostapd)" enra-ap.service; fi
     if [[ "$NETWORK_MODE" == "routed" ]]; then service_report "DHCP/DNS (dnsmasq)" enra-dnsmasq.service; fi
 
@@ -3339,6 +3370,7 @@ validate() {
     validate_service "Link monitor" enra-link-monitor.service
     validate_service "NIC integration scan" enra-hotplug-scan.service
     validate_service "Network" enra-network.service
+    if [[ "$NETWORK_MODE" == "routed" ]]; then validate_service "Discovery relay" enra-discovery-relay.service; fi
     if [[ "$ACCESS_MODE" == "wifi" ]]; then validate_service "Access point" enra-ap.service; fi
     if [[ "$NETWORK_MODE" == "routed" ]]; then
         validate_service "DHCP/DNS" enra-dnsmasq.service
@@ -3353,7 +3385,15 @@ validate() {
     printf 'Run "enra logs" for ENRA service logs.\n'
     return 1
 }
-logs() { journalctl -u enra-link-monitor.service -u enra-devices.service -u enra-hotplug-scan.service -u enra-network.service -u enra-ap.service -u enra-dnsmasq.service -n 120 --no-pager; }
+discovery_relay() {
+    require_root discovery-relay
+    load_config
+    [[ "$NETWORK_MODE" == "routed" ]] || die "The UDP discovery relay requires Routed mode."
+    [[ -r /usr/local/lib/enra/udp_discovery_relay.py ]] || die "The ENRA UDP discovery relay is missing. Reinstall ENRA."
+    exec /usr/bin/python3 /usr/local/lib/enra/udp_discovery_relay.py --config "$CONFIG_FILE"
+}
+
+logs() { journalctl -u enra-link-monitor.service -u enra-devices.service -u enra-hotplug-scan.service -u enra-network.service -u enra-discovery-relay.service -u enra-ap.service -u enra-dnsmasq.service -n 120 --no-pager; }
 start() {
     require_root start
     require_systemd
@@ -3365,10 +3405,14 @@ start() {
     systemctl start enra-devices.service
     systemctl start enra-link-monitor.service
     reconcile
+    if [[ -r "$CONFIG_FILE" ]]; then
+        load_config
+        if [[ "$NETWORK_MODE" == "routed" ]]; then systemctl restart enra-discovery-relay.service || warn "ENRA UDP discovery relay did not start."; fi
+    fi
 }
 stop() {
     require_root stop
-    systemctl stop enra-link-monitor.service 'enra-hotplug@*.service' enra-hotplug-scan.service enra-dnsmasq.service enra-ap.service enra-network.service 2>/dev/null || true
+    systemctl stop enra-link-monitor.service enra-discovery-relay.service 'enra-hotplug@*.service' enra-hotplug-scan.service enra-dnsmasq.service enra-ap.service enra-network.service 2>/dev/null || true
     rm -f /run/enra/wifi-ready /run/enra/network-ready
 }
 
@@ -3506,7 +3550,7 @@ remove_segment() {
 disable_services() {
     local -a units=()
     local unit
-    for unit in enra-link-monitor.service enra-hotplug-scan.service enra-dnsmasq.service enra-ap.service enra-network.service enra-devices.service; do
+    for unit in enra-link-monitor.service enra-discovery-relay.service enra-hotplug-scan.service enra-dnsmasq.service enra-ap.service enra-network.service enra-devices.service; do
         if systemctl cat "$unit" >/dev/null 2>&1; then
             units+=("$unit")
         fi
@@ -3553,6 +3597,7 @@ uninstall() {
         /etc/systemd/system/enra-hotplug@.service \
         /etc/systemd/system/enra-hotplug-scan.service \
         /etc/systemd/system/enra-network.service \
+        /etc/systemd/system/enra-discovery-relay.service \
         /etc/systemd/system/enra-ap.service \
         /etc/systemd/system/enra-dnsmasq.service \
         /etc/systemd/system/enra-link-monitor.service
@@ -3635,13 +3680,13 @@ refresh() {
     else
         systemctl disable --now enra-ap.service >/dev/null 2>&1 || true
     fi
-    if [[ "$NETWORK_MODE" == "routed" ]]; then systemctl unmask enra-dnsmasq.service; fi
+    if [[ "$NETWORK_MODE" == "routed" ]]; then systemctl unmask enra-dnsmasq.service enra-discovery-relay.service; fi
     systemctl daemon-reload
     local -a enable_units=(enra-devices.service enra-network.service enra-hotplug-scan.service enra-link-monitor.service)
     if [[ "$ACCESS_MODE" == "wifi" ]]; then enable_units+=(enra-ap.service); fi
     if [[ "$NETWORK_MODE" == "routed" ]]; then enable_units+=(enra-dnsmasq.service); fi
     systemctl enable "${enable_units[@]}"
-    if [[ "$NETWORK_MODE" != "routed" ]]; then systemctl disable enra-dnsmasq.service >/dev/null 2>&1 || true; fi
+    if [[ "$NETWORK_MODE" != "routed" ]]; then systemctl disable enra-dnsmasq.service >/dev/null 2>&1 || true; systemctl disable --now enra-discovery-relay.service >/dev/null 2>&1 || true; fi
     systemctl restart enra-devices.service
     if ! configured_interfaces_ready; then
         rm -f "$READY_MARKER"
@@ -3652,6 +3697,10 @@ refresh() {
         return 0
     fi
     systemctl restart enra-network.service
+    if [[ "$NETWORK_MODE" == "routed" ]]; then
+        systemctl restart enra-discovery-relay.service ||
+            die "ENRA UDP discovery relay failed. Inspect journalctl -u enra-discovery-relay.service."
+    fi
     if [[ "$ACCESS_MODE" == "wifi" ]]; then
         systemctl reset-failed enra-ap.service 2>/dev/null || true
         systemctl restart enra-ap.service
@@ -4397,6 +4446,7 @@ case "$ACTION" in
     preflight) preflight ;;
     reconcile) reconcile ;;
     monitor-links) monitor_links ;;
+    discovery-relay) discovery_relay ;;
     validate|/validate) validate ;;
     config|/config) config "${@:2}" ;;
     update) update ;;
