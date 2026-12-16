@@ -16,7 +16,7 @@
 ```
 
 **espress0's Network Routing Architecture**  
-`Version 0.10.9` | Linux network infrastructure
+`Version 0.11.2` | Linux network infrastructure
 
 ENRA turns a compatible Linux computer into a configurable network router with either a Wi-Fi access point or wired-only Ethernet networks. Wired-only mode does not require a wireless adapter. ENRA discovers network adapters, guides you through setup, configures the required services and recovers when a network interface or cable is temporarily disconnected.
 
@@ -128,6 +128,14 @@ By default, routed segments can access the upstream network but are isolated fro
 IPv6 forwarding through routed ENRA segments is blocked. ENRA does not currently provide IPv6 routing, DHCPv6 or router advertisements.
 
 Wi-Fi mode is suitable when clients need wireless access. Wired-only mode requires one upstream Ethernet interface and at least one additional dedicated Ethernet interface for clients. In either mode, add separate wired segments only when each network should be isolated from the others.
+
+## Cross-segment UDP discovery
+
+In Routed mode, ENRA runs `enra-discovery-relay.service` to relay the AEGIS DMZ discovery request between routed segments. It listens for the existing `DMZ_DISCOVER_V1` UDP broadcast on port `5005`, derives each segment's current broadcast address from its active interface configuration, and forwards requests only across segment pairs permitted by `ALLOW_INTER_SEGMENT_TRAFFIC` or `SEGMENT_ALLOW_PAIRS`.
+
+The DMZ response is returned to the original device and source port through the interface on which its request arrived. ENRA refreshes the configured segment list and interface addresses when processing discovery requests, so DHCP address changes and routed segment updates do not require a fixed DMZ address, DHCP reservation or Pico firmware change. The relay is local to ENRA and does not enable IP forwarding or add a general inter-segment firewall rule.
+
+The existing discovery response includes the MQTT broker credentials. As with direct DMZ discovery, any device on a segment pair permitted to use this relay can request those credentials. Only allow trusted segments to communicate, and treat the MQTT credentials as available to hosts on those segments.
 
 ## Wi-Fi security
 
