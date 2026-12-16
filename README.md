@@ -1,5 +1,11 @@
 # ENRA
 
+[![Validate ENRA](https://github.com/3spress0/ENRA/actions/workflows/validate.yml/badge.svg)](https://github.com/3spress0/ENRA/actions/workflows/validate.yml)
+[![License: CC0-1.0](https://img.shields.io/badge/license-CC0--1.0-lightgrey.svg)](LICENSE)
+[![Version](https://img.shields.io/badge/version-0.11.1-blue.svg)](https://github.com/3spress0/ENRA)
+[![Platform: Linux](https://img.shields.io/badge/platform-Linux-important.svg?logo=linux&logoColor=white)](#requirements)
+[![Shell: Bash](https://img.shields.io/badge/shell-Bash-4EAA25.svg?logo=gnubash&logoColor=white)](enra.sh)
+
 ```text
    ▄▄▄▄▄▄▄▄▄▄     ▄▄▄▄▄▄▄▄▄▄       ▄▄▄▄▄▄▄▄▄▄       ▄▄▄▄▄▄▄▄▄▄
 ░▄▄ ▀▐████▀▀   ░▄▄ ▀▐████▀▀ ▄▄░ ░▄▄ ▀▀▐███▀▀ ▄▄░ ░▄▄ ▀▀▐███▀▀ ▄▄░
@@ -18,7 +24,17 @@
 **espress0's Network Routing Architecture**  
 `Version 0.11.2` | Linux network infrastructure
 
-ENRA turns a compatible Linux computer into a configurable network router with either a Wi-Fi access point or wired-only Ethernet networks. Wired-only mode does not require a wireless adapter. ENRA discovers network adapters, guides you through setup, configures the required services and recovers when a network interface or cable is temporarily disconnected.
+ENRA turns a compatible Linux computer — a spare PC, mini PC, server or virtual machine — into a configurable router and Wi-Fi hotspot (access point) through a guided setup wizard, without hand-writing hostapd, dnsmasq or nftables configuration. It supports Wi-Fi access-point mode as well as wired-only Ethernet networks; wired-only mode does not require a wireless adapter. ENRA discovers network adapters, configures DHCP, DNS, NAT, routing, firewall isolation and the required systemd services, and recovers when a network interface or cable is temporarily disconnected.
+
+**Features at a glance**
+
+- Wi-Fi access point with WPA3-Personal, WPA2-Personal and WPA2/WPA3 transition security.
+- Bridge mode (extend an existing LAN) or routed mode (isolated, firewalled IPv4 segments with their own DHCP, DNS and NAT).
+- Wired-only router mode for machines without a Wi-Fi radio.
+- Up to 32 routed Ethernet segments with per-segment gateways, DHCP ranges and inter-segment firewall policies.
+- Static DHCP reservations, device discovery (`enra devices`), ARP scanning and live inter-segment traffic monitoring.
+- Hardware recovery by MAC address, persistent link monitoring and hotplug support.
+- Runs on systemd Linux distributions using APT (Debian, Ubuntu), DNF (Fedora, RHEL, Rocky Linux, AlmaLinux), Pacman (Arch Linux, Manjaro, EndeavourOS) or Zypper (openSUSE).
 
 ## Get started
 
