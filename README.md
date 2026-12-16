@@ -2,7 +2,7 @@
 
 [![Validate ENRA](https://github.com/3spress0/ENRA/actions/workflows/validate.yml/badge.svg)](https://github.com/3spress0/ENRA/actions/workflows/validate.yml)
 [![License: CC0-1.0](https://img.shields.io/badge/license-CC0--1.0-lightgrey.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.11.1-blue.svg)](https://github.com/3spress0/ENRA)
+[![Version](https://img.shields.io/badge/version-0.11.2-blue.svg)](https://github.com/3spress0/ENRA)
 [![Platform: Linux](https://img.shields.io/badge/platform-Linux-important.svg?logo=linux&logoColor=white)](#requirements)
 [![Shell: Bash](https://img.shields.io/badge/shell-Bash-4EAA25.svg?logo=gnubash&logoColor=white)](enra.sh)
 
