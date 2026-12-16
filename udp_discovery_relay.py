@@ -20,8 +20,10 @@ IP_PKTINFO = getattr(socket, "IP_PKTINFO", 8)
 CONFIG_SCRIPT = r"""
 source "$1"
 printf 'MODE\t%s\n' "${NETWORK_MODE:-}"
+printf 'UPLINK\t%s\n' "${UPLINK_IF:-}"
 printf 'ALLOW_ALL\t%s\n' "${ALLOW_INTER_SEGMENT_TRAFFIC:-false}"
-for iface in "${SEGMENT_IFACES[@]}"; do printf 'IFACE\t%s\n' "$iface"; done
+printf 'ALLOW_UPSTREAM\t%s\n' "${ALLOW_UPSTREAM_SEGMENT_TRAFFIC:-false}"
+for iface in "${SEGMENT_IFACES[@]}"; do printf 'SEGMENT\t%s\n' "$iface"; done
 for pair in "${SEGMENT_ALLOW_PAIRS[@]}"; do printf 'PAIR\t%s\n' "$pair"; done
 """
 
@@ -40,28 +42,38 @@ def load_config(path):
         return [], False, set()
 
     mode = ""
+    uplink = ""
     allow_all = False
-    interfaces = []
+    allow_upstream = False
+    segments = []
     pairs = set()
 
     for line in result.stdout.splitlines():
         kind, _, value = line.partition("\t")
         if kind == "MODE":
             mode = value
+        elif kind == "UPLINK" and re.fullmatch(r"[A-Za-z0-9_.:-]{1,15}", value):
+            uplink = value
         elif kind == "ALLOW_ALL":
             allow_all = value.lower() in ("true", "yes", "1", "on")
-        elif kind == "IFACE" and re.fullmatch(r"[A-Za-z0-9_.:-]{1,15}", value):
-            if value not in interfaces:
-                interfaces.append(value)
+        elif kind == "ALLOW_UPSTREAM":
+            allow_upstream = value.lower() in ("true", "yes", "1", "on")
+        elif kind == "SEGMENT" and re.fullmatch(r"[A-Za-z0-9_.:-]{1,15}", value):
+            if value not in segments:
+                segments.append(value)
         elif kind == "PAIR":
             source, separator, target = value.partition("|")
-            if separator and source != target and source in interfaces and target in interfaces:
+            if separator and source != target and source in segments and target in segments:
                 pairs.add(frozenset((source, target)))
 
     if mode != "routed":
-        return [], False, set()
+        return [], [], "", False, False, set()
 
-    return interfaces, allow_all, pairs
+    interfaces = list(segments)
+    if uplink and uplink not in interfaces:
+        interfaces.append(uplink)
+
+    return interfaces, segments, uplink, allow_all, allow_upstream, pairs
 
 
 def parse_interface_addresses(interface):
@@ -127,10 +139,18 @@ def interface_snapshot(interfaces):
     return by_index, local_addresses
 
 
-def pair_allowed(source, target, allow_all, allowed_pairs):
+def pair_allowed(source, target, segments, uplink, allow_all, allow_upstream, allowed_pairs):
     if source == target:
         return False
-    return allow_all or frozenset((source, target)) in allowed_pairs
+    if source in segments and target == uplink:
+        return True
+    if source == uplink and target in segments:
+        return allow_upstream
+    return (
+        source in segments
+        and target in segments
+        and (allow_all or frozenset((source, target)) in allowed_pairs)
+    )
 
 
 def valid_response(data, source, target_network):
@@ -266,7 +286,7 @@ def run(config_path):
                     if ingress_index is None:
                         continue
 
-                    interfaces, allow_all, allowed_pairs = load_config(config_path)
+                    interfaces, segments, uplink, allow_all, allow_upstream, allowed_pairs = load_config(config_path)
                     snapshot, local_addresses = interface_snapshot(interfaces)
                     ingress = snapshot.get(ingress_index)
                     if ingress is None:
@@ -302,7 +322,7 @@ def run(config_path):
                     targets = []
                     for target_index, (target_name, target_addresses) in snapshot.items():
                         if target_index != ingress_index and pair_allowed(
-                            ingress_name, target_name, allow_all, allowed_pairs
+                            ingress_name, target_name, segments, uplink, allow_all, allow_upstream, allowed_pairs
                         ):
                             targets.append((target_name, target_addresses))
 
