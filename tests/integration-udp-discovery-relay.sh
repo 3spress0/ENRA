@@ -143,10 +143,12 @@ run_client 10.44.0.116
 wait "$dmz_pid" || true
 dmz_pid=""
 
+ip -n "$router" address del 10.44.0.1/24 dev r-dmz
+ip -n "$router" address add 10.45.0.1/24 dev r-dmz
 ip -n "$dmz" address del 10.44.0.116/24 dev d-dmz
-ip -n "$dmz" address add 10.44.0.120/24 dev d-dmz
+ip -n "$dmz" address add 10.45.0.120/24 dev d-dmz
 start_dmz
-run_client 10.44.0.120
+run_client 10.45.0.120
 wait "$dmz_pid" || true
 dmz_pid=""
 
@@ -180,7 +182,7 @@ else
 fi
 
 start_dmz
-run_client 10.44.0.120
+run_client 10.45.0.120
 wait "$dmz_pid" || true
 dmz_pid=""
 
@@ -230,7 +232,7 @@ expected = sys.argv[1]
 sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
 sock.settimeout(1.5)
-sock.sendto(b"DMZ_DISCOVER_V1", ("10.44.0.255", 5005))
+sock.sendto(b"DMZ_DISCOVER_V1", ("10.45.0.255", 5005))
 data, _ = sock.recvfrom(1024)
 reply = json.loads(data.decode())
 assert reply["service"] == "dmz", reply
