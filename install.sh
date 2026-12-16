@@ -58,13 +58,15 @@ download() {
     fi
 }
 
-if [[ -n "$SCRIPT_DIR" && -f "$SCRIPT_DIR/enra.sh" && -f "$SCRIPT_DIR/update.sh" ]]; then
+if [[ -n "$SCRIPT_DIR" && -f "$SCRIPT_DIR/enra.sh" && -f "$SCRIPT_DIR/update.sh" && -f "$SCRIPT_DIR/udp_discovery_relay.py" ]]; then
     cp "$SCRIPT_DIR/enra.sh" "$TEMP_DIR/enra.sh"
     cp "$SCRIPT_DIR/update.sh" "$TEMP_DIR/update.sh"
+    cp "$SCRIPT_DIR/udp_discovery_relay.py" "$TEMP_DIR/udp_discovery_relay.py"
 else
     printf '[ENRA installer] Downloading ENRA from GitHub...\n'
     download "$REPO_RAW/enra.sh" "$TEMP_DIR/enra.sh"
     download "$REPO_RAW/update.sh" "$TEMP_DIR/update.sh"
+    download "$REPO_RAW/udp_discovery_relay.py" "$TEMP_DIR/udp_discovery_relay.py"
 fi
 
 bash -n "$TEMP_DIR/enra.sh" || die "The ENRA script failed its Bash syntax check."
@@ -73,6 +75,7 @@ bash -n "$TEMP_DIR/update.sh" || die "The ENRA updater failed its Bash syntax ch
 install -d -m 0755 /usr/local/sbin
 install -m 0755 "$TEMP_DIR/enra.sh" "$INSTALL_PATH"
 install -m 0755 "$TEMP_DIR/update.sh" "$UPDATE_PATH"
+install -D -m 0755 "$TEMP_DIR/udp_discovery_relay.py" /usr/local/lib/enra/udp_discovery_relay.py
 
 printf '[ENRA installer] Installed command: %s\n' "$INSTALL_PATH"
 printf '[ENRA installer] Installed updater: %s\n' "$UPDATE_PATH"
