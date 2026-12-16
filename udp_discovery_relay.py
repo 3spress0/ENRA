@@ -240,7 +240,7 @@ def send_response(listener, data, requester, ingress_index, ingress_address):
 
 
 def run(config_path):
-    if not hasattr(socket, "recvmsg") or not hasattr(socket.socket, "sendmsg"):
+    if not hasattr(socket.socket, "recvmsg") or not hasattr(socket.socket, "sendmsg"):
         raise RuntimeError("ENRA discovery relay requires Linux UDP packet-info support")
 
     selector = selectors.DefaultSelector()
