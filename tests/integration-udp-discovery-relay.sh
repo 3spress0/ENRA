@@ -179,6 +179,11 @@ else
     exit 1
 fi
 
+start_dmz
+run_client 10.44.0.120
+wait "$dmz_pid" || true
+dmz_pid=""
+
 cat > "$TMP_DIR/pico-responder.py" <<'PY'
 import json
 import socket
